@@ -168,7 +168,8 @@ class UploadServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("缺少分片", ctx.exception.detail)
 
-    async def test_metadata_conflict_rejected(self):
+    async def test_metadata_conflict_resets_session(self):
+        """同一内容换切片参数重传：不报错，旧分片被丢弃，会话按新参数更新。"""
         content = os.urandom(CHUNK)
         file_hash = hashlib.md5(content).hexdigest()
         async with self.session() as db:
@@ -181,17 +182,30 @@ class UploadServiceTests(unittest.IsolatedAsyncioTestCase):
                 chunk_count=1,
                 total_hash=file_hash,
             )
-            with self.assertRaises(UploadError) as ctx:
-                await upload_service.init_upload(
-                    db,
-                    file_hash=file_hash,
-                    file_name="a.bin",
-                    file_size=len(content),
-                    chunk_size=CHUNK * 2,
-                    chunk_count=1,
-                    total_hash=file_hash,
-                )
-        self.assertEqual(ctx.exception.status_code, 409)
+            # 已有 1 片落盘
+            await upload_service.receive_chunk(
+                db,
+                file_hash=file_hash,
+                index=0,
+                chunk_hash=hashlib.md5(content).hexdigest(),
+                data=content,
+            )
+            # 换更大的切片重新 init：旧分片失效，返回空 uploaded
+            result = await upload_service.init_upload(
+                db,
+                file_hash=file_hash,
+                file_name="a.bin",
+                file_size=len(content),
+                chunk_size=CHUNK * 2,
+                chunk_count=1,
+                total_hash=file_hash,
+            )
+            self.assertFalse(result["hit"])
+            self.assertEqual(result["uploaded"], [])
+            # 会话元信息已更新为新参数
+            session = await db.get(UploadSession, file_hash)
+            self.assertEqual(session.chunk_size, CHUNK * 2)
+            self.assertFalse(session.merged)
 
     # ------------------------------------------------------------------
     # 同名不同内容消歧

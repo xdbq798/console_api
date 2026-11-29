@@ -71,6 +71,8 @@ class Settings(BaseSettings):
 
     # 定时任务配置
     CLEANUP_EXPIRED_TOKENS_INTERVAL_HOURS: int = 24  # 清理过期 token 的间隔（小时）
+    # 到期通知发布扫描间隔（秒）：publish_at 到期后最多延迟一个周期完成全员广播
+    NOTICE_PUBLISH_SCAN_INTERVAL_SECONDS: int = 15
 
     # WebSocket（Socket.IO）配置：挂载路径为 /{WS_PATH}，客户端连接同路径
     WS_PATH: str = "socket.io"

@@ -10,6 +10,9 @@ MODULE_ACTIONS = {
     "role": ("read", "create", "update", "delete", "assign-permission"),
     "permission": ("read", "create", "update", "delete"),
     "upload": ("use",),
+    # 通知：create/delete 管发布与撤销；read 标记“可见全部（含未发布）”，
+    # 普通用户登录即可查看已发布列表，不依赖该能力。
+    "notifications": ("read", "create", "update", "delete"),
 }
 MENU_READ_PERMISSIONS = {
     "menu:chat": "api:chat:use",

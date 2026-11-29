@@ -172,19 +172,6 @@ def _validate_hash(value: str, field: str) -> str:
     return value
 
 
-def _check_metadata(session: UploadSession, *, file_name: str, file_size: int,
-                    chunk_size: int, chunk_count: int, total_hash: str) -> None:
-    """复用已有会话前校验元信息一致，不一致说明是「同 hash 不同切法」，拒绝。"""
-    if (
-        session.file_name != file_name
-        or session.file_size != file_size
-        or session.chunk_size != chunk_size
-        or session.chunk_count != chunk_count
-        or session.total_hash != total_hash
-    ):
-        raise UploadError(409, "与已有上传会话的元信息不一致，请检查文件与切片参数")
-
-
 async def init_upload(
     db: AsyncSession, *, file_hash: str, file_name: str, file_size: int,
     chunk_size: int, chunk_count: int, total_hash: str,
@@ -212,12 +199,8 @@ async def init_upload(
     ensure_upload_dirs()
     session = await db.get(UploadSession, file_hash)
     if session is not None:
-        _check_metadata(
-            session, file_name=file_name, file_size=file_size,
-            chunk_size=chunk_size, chunk_count=chunk_count, total_hash=total_hash,
-        )
         if session.merged:
-            # 已合并但秒传索引缺失的兜底：能重建就按秒传返回，否则重置会话
+            # 已合并但秒传索引缺失的兜底：能重建就按秒传返回，否则走下方重置
             merged_path = session.merged_path or ""
             path = upload_root() / merged_path
             if merged_path and path.is_file() and path.stat().st_size == session.file_size:
@@ -230,12 +213,28 @@ async def init_upload(
                     "hit": True, "file_path": merged_path,
                     "file_name": session.file_name, "uploaded": [],
                 }
-            # 文件已不在：重置会话为未合并，允许重新上传
+        if (
+            session.merged
+            or session.file_name != file_name
+            or session.file_size != file_size
+            or session.chunk_size != chunk_size
+            or session.chunk_count != chunk_count
+        ):
+            # 已合并但文件丢失，或同一内容换了切法/文件名：
+            # 重置会话并丢弃旧分片（分片边界已变化，旧记录与旧分片文件均无效）
             await db.execute(sa_delete(UploadChunk).where(UploadChunk.file_hash == file_hash))
             session.merged = False
             session.merged_path = None
             session.last_error = None
+            session.file_name = file_name
+            session.file_size = file_size
+            session.chunk_size = chunk_size
+            session.chunk_count = chunk_count
             await db.commit()
+            await to_thread.run_sync(
+                partial(shutil.rmtree, chunks_dir(file_hash), ignore_errors=True)
+            )
+            log.info(f"重置上传会话（文件丢失或切片参数变化）：{file_hash}")
         uploaded = await get_uploaded_indexes(db, file_hash)
         return {"hit": False, "uploaded": uploaded}
 

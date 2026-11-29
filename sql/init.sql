@@ -654,3 +654,33 @@ SELECT r.id, p.id FROM public.roles r CROSS JOIN public.permissions p
 WHERE r.name = 'upload_user' AND p.name IN ('api:upload:use', 'menu:upload')
 ON CONFLICT DO NOTHING;
 COMMIT;
+
+
+-- ----------------------------
+-- 系统通知（公告）：管理员创建，publish_at 到期由调度任务全员 WS 广播
+-- id 与推送载荷 NotificationPayload.id 同源，前端弹窗按钮据此跳详情页
+-- ----------------------------
+BEGIN;
+CREATE TABLE IF NOT EXISTS notices (
+    id              UUID PRIMARY KEY,
+    title           VARCHAR(100) NOT NULL,
+    content         TEXT NOT NULL,
+    level           VARCHAR(16) NOT NULL DEFAULT 'info',
+    publish_at      TIMESTAMPTZ NOT NULL,
+    status          VARCHAR(16) NOT NULL DEFAULT 'pending',
+    published_at    TIMESTAMPTZ,
+    created_by_uuid UUID REFERENCES users(uuid) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_notices_publish_at ON notices (publish_at);
+CREATE INDEX IF NOT EXISTS ix_notices_status ON notices (status);
+COMMIT;
+
+-- 通知发布权限：admin 角色通过 api:* 通配自动覆盖；
+-- 列表/详情对所有登录用户开放（普通用户仅见已发布），无需授权。
+BEGIN;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:notifications:*', '通知发布管理', '创建、撤销系统发布通知（api:notifications:create / delete）', false, false)
+ON CONFLICT (name) DO NOTHING;
+COMMIT;

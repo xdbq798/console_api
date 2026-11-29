@@ -32,6 +32,7 @@ from socketio import ASGIApp as SocketASGIApp
 from .db import database
 from .core import redis as redis_module
 from .api.router import router
+from .services import notice as notice_service
 from .services import upload as upload_service
 from .services.upload import ensure_upload_dirs
 from .utils import auth
@@ -69,6 +70,23 @@ async def cleanup_upload_sessions_task():
         log.exception(f"上传会话清理任务执行失败：{e}")
 
 
+async def publish_due_notices_task():
+    """定时发布到期通知：全员 WS 广播并落库 published 状态。
+
+    查询条件（pending + publish_at 到期）保证幂等：重启或重复扫描
+    不会重复推送；错过的通知在下次扫描自动补发。
+    """
+    try:
+        async with database.AsyncSessionLocal() as db:
+            published = await notice_service.publish_due_notices(db)
+            if published:
+                log.info(f"定时任务：发布了 {len(published)} 条到期通知")
+            else:
+                log.debug("定时任务：没有到期待发布的通知")
+    except Exception as e:
+        log.exception(f"到期通知发布任务执行失败：{e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.success("✅ 应用启动中")
@@ -99,10 +117,18 @@ async def lifespan(app: FastAPI):
         name="清理过期上传会话",
         replace_existing=True,
     )
+    scheduler.add_job(
+        publish_due_notices_task,
+        trigger=IntervalTrigger(seconds=settings.NOTICE_PUBLISH_SCAN_INTERVAL_SECONDS),
+        id="publish_due_notices",
+        name="发布到期通知",
+        replace_existing=True,
+    )
     scheduler.start()
     log.info(
         f"✅ 定时任务已启动：每 {settings.CLEANUP_EXPIRED_TOKENS_INTERVAL_HOURS} 小时执行一次 token 清理，"
-        f"每 {settings.UPLOAD_CLEANUP_INTERVAL_HOURS} 小时执行一次上传会话清理"
+        f"每 {settings.UPLOAD_CLEANUP_INTERVAL_HOURS} 小时执行一次上传会话清理，"
+        f"每 {settings.NOTICE_PUBLISH_SCAN_INTERVAL_SECONDS} 秒扫描一次到期通知"
     )
 
     # 上传存储目录 + 启动时执行一次过期清理（对应原方案的启动 sweep）
