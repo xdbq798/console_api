@@ -84,3 +84,25 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # 前端：Nginx 托管静态资源，并同源反代 /api 与 /socket.io 到 backend。
+  # 与后端共用同一 compose 网络，可通过 CONSOLE_WEB_IMAGE 使用预构建镜像。
+  web:
+    image: ${CONSOLE_WEB_IMAGE:-console-web:local}
+    build:
+      context: ../react-console-ui
+      dockerfile: Dockerfile
+    environment:
+      # Nginx 反代目标 = compose 内后端服务名:容器端口（PORT 来自部署 env 文件）
+      - BACKEND_UPSTREAM=backend:${PORT:?PORT 未设置，请通过 scripts/start.sh 环境 --docker 启动}
+    ports:
+      - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-80}:80"
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

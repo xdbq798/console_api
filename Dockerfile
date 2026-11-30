@@ -30,6 +30,9 @@ COPY pyproject.toml ./
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY sql/ ./sql/
+# 断点续传存储根目录（UPLOAD_DIR 默认 <项目根>/storage）：应用启动时会自动创建
+# chunks/ 与 files/ 子目录，必须以运行用户 console 的属主预创建，否则非 root 启动失败
+RUN mkdir -p /app/storage && chown console:console /app/storage
 USER console
 
 EXPOSE 8000

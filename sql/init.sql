@@ -599,6 +599,30 @@ COMMIT;
 
 
 -- ----------------------------
+-- 部门树：数据权限基座。
+-- upload_sessions / upload_files / role_dept_scopes / users.dept_id 等通过外键引用，
+-- 必须先于所有引用它的表创建。幂等可重复执行
+-- ----------------------------
+BEGIN;
+CREATE TABLE IF NOT EXISTS departments (
+    id           BIGSERIAL PRIMARY KEY,
+    name         VARCHAR(100) NOT NULL,
+    parent_id    BIGINT REFERENCES departments(id) ON DELETE SET NULL,
+    -- 物化路径形如 /1/5/12/（含自身 id，恒以 / 结尾），"部门及以下"用前缀匹配
+    path         VARCHAR(500) NOT NULL DEFAULT '/',
+    is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+    is_editable  BOOLEAN NOT NULL DEFAULT TRUE,
+    is_deletable BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_departments_path ON departments (path);
+CREATE INDEX IF NOT EXISTS ix_departments_name ON departments (name);
+CREATE INDEX IF NOT EXISTS ix_departments_parent_id ON departments (parent_id);
+COMMIT;
+
+
+-- ----------------------------
 -- 断点续传 + 秒传（数据权限隔离版）
 -- upload_sessions：上传会话，PK (file_hash, owner_user_uuid) 按用户隔离；
 --                  创建时快照归属（调岗不追溯）。协议状态，不纳入行级过滤
@@ -701,26 +725,10 @@ COMMIT;
 
 
 -- ----------------------------
--- 数据权限（Data Scope）基座：部门树 + 角色数据范围
+-- 数据权限（Data Scope）：角色数据范围。部门树已在上方创建
 -- 详见 docs/数据权限设计方案.md；幂等可重复执行
 -- ----------------------------
 BEGIN;
-CREATE TABLE IF NOT EXISTS departments (
-    id           BIGSERIAL PRIMARY KEY,
-    name         VARCHAR(100) NOT NULL,
-    parent_id    BIGINT REFERENCES departments(id) ON DELETE SET NULL,
-    -- 物化路径形如 /1/5/12/（含自身 id，恒以 / 结尾），"部门及以下"用前缀匹配
-    path         VARCHAR(500) NOT NULL DEFAULT '/',
-    is_active    BOOLEAN NOT NULL DEFAULT TRUE,
-    is_editable  BOOLEAN NOT NULL DEFAULT TRUE,
-    is_deletable BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS ix_departments_path ON departments (path);
-CREATE INDEX IF NOT EXISTS ix_departments_name ON departments (name);
-CREATE INDEX IF NOT EXISTS ix_departments_parent_id ON departments (parent_id);
-
 -- CUSTOM 档角色的授权部门集合
 CREATE TABLE IF NOT EXISTS role_dept_scopes (
     role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
