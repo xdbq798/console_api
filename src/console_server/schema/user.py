@@ -60,6 +60,8 @@ class UserInfoResponse(BaseModel):
     is_active: bool
     is_deletable: bool
     is_editable: bool
+    dept_id: Optional[int] = Field(default=None, description="归属部门 ID，未分配时为空")
+    dept_name: Optional[str] = Field(default=None, description="归属部门名称，未分配时为空")
 
 
 class UserDetailResponse(UserInfoResponse):
@@ -125,6 +127,14 @@ class UserRolesRequest(BaseModel):
         if any(role_id <= 0 for role_id in value):
             raise ValueError("角色 ID 必须为正整数")
         return list(dict.fromkeys(value))
+
+
+class UserDeptUpdateRequest(BaseModel):
+    """用户部门调整请求，目标部门必须为启用状态。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dept_id: int = Field(gt=0, description="调整后的归属部门 ID")
 
 
 class UserListResponse(PaginatedResponse[UserInfoResponse]):

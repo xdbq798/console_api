@@ -12,12 +12,15 @@ from sqlalchemy import (
     ForeignKey,
     JSON,
     Uuid,
+    Enum,
     event,
 )
 from sqlalchemy.sql import func
 
 from .common import Base
+from .department import Department, role_dept_scopes
 from .user_identity import install_user_uuid_guards, user_identities
+from console_server.core.data_scope import DataScope
 
 
 # 中间表（无主键类）
@@ -67,6 +70,11 @@ class User(Base):
     # 多对多关系
     roles = relationship("Role", secondary=user_roles, back_populates="users")
 
+    # 归属部门（数据权限维度）；可为空 = 未分配部门，按 SELF 兜底
+    dept_id = Column(Integer, ForeignKey("departments.id", ondelete="SET NULL"),
+                     nullable=True, index=True)
+    dept = relationship("Department", foreign_keys=[dept_id])
+
     @property
     def permissions(self):
         if not self.is_active:
@@ -100,6 +108,17 @@ class Role(Base):
 
     is_deletable = Column(Boolean, default=False, nullable=False)
     is_editable = Column(Boolean, default=False, nullable=False)
+
+    # 数据范围：该角色下的用户可见的业务数据行范围，默认最小权限 SELF。
+    # 非 PG 库（如测试 SQLite）用 VARCHAR+CHECK 存储，保证跨库一致。
+    data_scope = Column(
+        Enum(DataScope, native_enum=False, length=20,
+             values_callable=lambda e: [item.value for item in e]),
+        default=DataScope.SELF, server_default=DataScope.SELF.value, nullable=False, index=True,
+    )
+
+    # CUSTOM 档的授权部门集合（仅 data_scope='CUSTOM' 时读取）
+    dept_scopes = relationship("Department", secondary=role_dept_scopes, lazy="selectin")
 
     # 创建时间 - 只在创建时设置
     created_at = Column(

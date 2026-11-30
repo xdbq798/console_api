@@ -1,10 +1,18 @@
-"""断点续传 + 秒传核心逻辑。
+"""断点续传 + 秒传核心逻辑（数据权限隔离版）。
 
 存储布局（UPLOAD_DIR 下）::
 
     storage/
-    ├── chunks/<fileHash>/     # 分片目录：<index> 已校验分片、<index>.tmp 写入中、<hash>.merging 合并中
-    └── files/<fileName>       # 合并后的最终文件（同名不同内容加 hash 后缀消歧）
+    ├── chunks/<fileHash>/<ownerKey>/  # 每会话（内容+归属者）独立分片目录
+    │     <index> 已校验分片、<index>.tmp 写入中、<hash>.merging 合并中
+    └── files/<fileName>               # 合并后的最终文件（同名不同内容加 hash 后缀消歧）
+
+归属与可见性（数据权限，设计方案 §7 阶段三）：
+- upload_sessions 按用户隔离：PK (file_hash, owner)，同一内容不同用户
+  各自维护续传状态，互不可见；
+- upload_files（秒传索引）继承 DataScopedMixin：命中与下载按数据范围
+  裁剪，"知道哈希"不再等于"拿到文件"；不同范围用户上传同一内容各自
+  落一行索引，磁盘文件按内容 MD5 消歧复用。
 
 状态源是 PostgreSQL 三张表（upload_sessions / upload_chunks / upload_files），
 磁盘只存分片与最终文件；秒传索引独立于会话生命周期，清理会话不影响秒传。
@@ -28,6 +36,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from console_server.core.config import settings
+from console_server.model.rbac import User
 from console_server.model.upload import UploadChunk, UploadFile, UploadSession
 
 log = logger.bind(log_source="upload")
@@ -55,8 +64,13 @@ def upload_root() -> Path:
     return Path(settings.UPLOAD_DIR)
 
 
-def chunks_dir(file_hash: str) -> Path:
-    return upload_root() / "chunks" / file_hash
+def owner_key(owner_uuid) -> str:
+    """分片目录名用的归属者短标识（uuid 去横线前 12 位）。"""
+    return str(owner_uuid).replace("-", "")[:12]
+
+
+def chunks_dir(file_hash: str, owner_uuid) -> Path:
+    return upload_root() / "chunks" / file_hash / owner_key(owner_uuid)
 
 
 def files_dir() -> Path:
@@ -90,15 +104,16 @@ def md5_of_path(path: Path, buffer_size: int = _COPY_BUFFER) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 秒传索引
+# 秒传索引（per-owner 行，纳入数据权限全局过滤）
 # ---------------------------------------------------------------------------
 
 
 async def _drop_stale_index(db: AsyncSession, record: UploadFile) -> None:
-    """摘除脏索引记录。比对 path，避免误删并发写入的新条目。"""
+    """摘除脏索引记录。按 PK (hash, owner) 比对 path，避免误删并发写入的新条目。"""
     await db.execute(
         sa_delete(UploadFile).where(
             UploadFile.file_hash == record.file_hash,
+            UploadFile.owner_user_uuid == record.owner_user_uuid,
             UploadFile.path == record.path,
         )
     )
@@ -107,13 +122,21 @@ async def _drop_stale_index(db: AsyncSession, record: UploadFile) -> None:
 
 
 async def lookup_instant(
-    db: AsyncSession, file_hash: str, expected_size: int
+    db: AsyncSession, file_hash: str, expected_size: int, caller_uuid
 ) -> UploadFile | None:
-    """秒传命中判定：索引有 + 文件存在 + 大小一致，三者缺一不可。
+    """秒传命中判定：范围内索引有 + 文件存在 + 大小一致，三者缺一不可。
 
-    大小不一致时重算一次 MD5 复核：内容一致则顺手修正索引；内容不同判定为脏记录并摘除。
+    行可见性由全局数据范围过滤自动注入（UploadFile 继承 Mixin）：
+    跨范围用户看不到他人的索引行，秒传不命中。同内容可能存在多个
+    可见归属者的行，优先取调用者自己的，其次最早登记的。
     """
-    record = await db.get(UploadFile, file_hash)
+    result = await db.execute(
+        select(UploadFile)
+        .where(UploadFile.file_hash == file_hash)
+        .order_by(UploadFile.owner_user_uuid != caller_uuid, UploadFile.merged_at)
+        .limit(1)
+    )
+    record = result.scalar_one_or_none()
     if record is None:
         return None
     path = upload_root() / record.path
@@ -133,15 +156,23 @@ async def lookup_instant(
 
 
 async def register_instant(
-    db: AsyncSession, *, file_hash: str, path: str, file_name: str, size: int
+    db: AsyncSession, *, file_hash: str, owner: User,
+    path: str, file_name: str, size: int,
 ) -> None:
-    """写入/更新秒传索引（upsert）。"""
+    """写入/更新当前用户的秒传索引行（upsert，按 hash + owner）。
+
+    dept_id 为归属部门快照；用户未归属部门时为 NULL（仅 SELF/ALL 档可见）。
+    """
     stmt = pg_insert(UploadFile).values(
-        file_hash=file_hash, path=path, file_name=file_name, size=size
+        file_hash=file_hash,
+        owner_user_uuid=owner.uuid,
+        dept_id=owner.dept_id,
+        path=path, file_name=file_name, size=size,
     )
     stmt = stmt.on_conflict_do_update(
-        index_elements=[UploadFile.file_hash],
-        set_={"path": path, "file_name": file_name, "size": size},
+        index_elements=[UploadFile.file_hash, UploadFile.owner_user_uuid],
+        set_={"dept_id": owner.dept_id, "path": path,
+              "file_name": file_name, "size": size},
     )
     await db.execute(stmt)
 
@@ -151,10 +182,11 @@ async def register_instant(
 # ---------------------------------------------------------------------------
 
 
-async def get_uploaded_indexes(db: AsyncSession, file_hash: str) -> list[int]:
+async def get_uploaded_indexes(db: AsyncSession, owner: User, file_hash: str) -> list[int]:
     result = await db.execute(
         select(UploadChunk.chunk_index)
-        .where(UploadChunk.file_hash == file_hash)
+        .where(UploadChunk.file_hash == file_hash,
+               UploadChunk.owner_user_uuid == owner.uuid)
         .order_by(UploadChunk.chunk_index)
     )
     return list(result.scalars().all())
@@ -173,7 +205,7 @@ def _validate_hash(value: str, field: str) -> str:
 
 
 async def init_upload(
-    db: AsyncSession, *, file_hash: str, file_name: str, file_size: int,
+    db: AsyncSession, *, owner: User, file_hash: str, file_name: str, file_size: int,
     chunk_size: int, chunk_count: int, total_hash: str,
 ) -> dict:
     file_name = sanitize_file_name(file_name)
@@ -186,8 +218,8 @@ async def init_upload(
     if chunk_count != math.ceil(file_size / chunk_size):
         raise UploadError(400, "chunkCount 与 fileSize/chunkSize 不匹配")
 
-    # 秒传：命中即成功，不建会话
-    hit = await lookup_instant(db, file_hash, file_size)
+    # 秒传：范围内可见的索引行命中即成功，不建会话
+    hit = await lookup_instant(db, file_hash, file_size, caller_uuid=owner.uuid)
     if hit is not None:
         return {
             "hit": True,
@@ -197,16 +229,18 @@ async def init_upload(
         }
 
     ensure_upload_dirs()
-    session = await db.get(UploadSession, file_hash)
+    # 会话按用户隔离：同一内容不同用户各有自己的会话
+    session = await db.get(UploadSession, (file_hash, owner.uuid))
     if session is not None:
         if session.merged:
-            # 已合并但秒传索引缺失的兜底：能重建就按秒传返回，否则走下方重置
+            # 已合并但本人秒传索引缺失的兜底：能重建就按秒传返回，否则走下方重置
             merged_path = session.merged_path or ""
             path = upload_root() / merged_path
             if merged_path and path.is_file() and path.stat().st_size == session.file_size:
                 await register_instant(
-                    db, file_hash=file_hash, path=merged_path,
-                    file_name=session.file_name, size=session.file_size,
+                    db, file_hash=file_hash, owner=owner,
+                    path=merged_path, file_name=session.file_name,
+                    size=session.file_size,
                 )
                 await db.commit()
                 return {
@@ -222,7 +256,10 @@ async def init_upload(
         ):
             # 已合并但文件丢失，或同一内容换了切法/文件名：
             # 重置会话并丢弃旧分片（分片边界已变化，旧记录与旧分片文件均无效）
-            await db.execute(sa_delete(UploadChunk).where(UploadChunk.file_hash == file_hash))
+            await db.execute(sa_delete(UploadChunk).where(
+                UploadChunk.file_hash == file_hash,
+                UploadChunk.owner_user_uuid == owner.uuid,
+            ))
             session.merged = False
             session.merged_path = None
             session.last_error = None
@@ -232,15 +269,19 @@ async def init_upload(
             session.chunk_count = chunk_count
             await db.commit()
             await to_thread.run_sync(
-                partial(shutil.rmtree, chunks_dir(file_hash), ignore_errors=True)
+                partial(shutil.rmtree, chunks_dir(file_hash, owner.uuid),
+                        ignore_errors=True)
             )
             log.info(f"重置上传会话（文件丢失或切片参数变化）：{file_hash}")
-        uploaded = await get_uploaded_indexes(db, file_hash)
+        uploaded = await get_uploaded_indexes(db, owner, file_hash)
         return {"hit": False, "uploaded": uploaded}
 
     db.add(
         UploadSession(
-            file_hash=file_hash, file_name=file_name, file_size=file_size,
+            file_hash=file_hash,
+            owner_user_uuid=owner.uuid,
+            dept_id=owner.dept_id,
+            file_name=file_name, file_size=file_size,
             chunk_size=chunk_size, chunk_count=chunk_count, total_hash=total_hash,
         )
     )
@@ -248,9 +289,9 @@ async def init_upload(
     return {"hit": False, "uploaded": []}
 
 
-async def check_uploaded(db: AsyncSession, file_hash: str) -> list[int]:
+async def check_uploaded(db: AsyncSession, owner: User, file_hash: str) -> list[int]:
     file_hash = _validate_hash(file_hash, "fileHash")
-    return await get_uploaded_indexes(db, file_hash)
+    return await get_uploaded_indexes(db, owner, file_hash)
 
 
 # ---------------------------------------------------------------------------
@@ -258,9 +299,8 @@ async def check_uploaded(db: AsyncSession, file_hash: str) -> list[int]:
 # ---------------------------------------------------------------------------
 
 
-def _save_chunk_sync(file_hash: str, index: int, chunk_hash: str, data: bytes) -> None:
+def _save_chunk_sync(directory: Path, index: int, chunk_hash: str, data: bytes) -> None:
     """原子写分片：写 <index>.tmp → MD5 校验 → os.replace 为 <index>。"""
-    directory = chunks_dir(file_hash)
     directory.mkdir(parents=True, exist_ok=True)
     tmp_path = directory / f"{index}.tmp"
     final_path = directory / str(index)
@@ -274,12 +314,13 @@ def _save_chunk_sync(file_hash: str, index: int, chunk_hash: str, data: bytes) -
 
 
 async def receive_chunk(
-    db: AsyncSession, *, file_hash: str, index: int, chunk_hash: str, data: bytes
+    db: AsyncSession, *, owner: User, file_hash: str, index: int,
+    chunk_hash: str, data: bytes,
 ) -> int:
     """落盘单个分片并登记，返回该会话已收分片总数。"""
     file_hash = _validate_hash(file_hash, "fileHash")
     chunk_hash = _validate_hash(chunk_hash, "chunkHash")
-    session = await db.get(UploadSession, file_hash)
+    session = await db.get(UploadSession, (file_hash, owner.uuid))
     if session is None:
         raise UploadError(404, "上传会话不存在，请先调用 init")
     if session.merged:
@@ -292,20 +333,26 @@ async def receive_chunk(
             400, f"分片大小不符：期望 {expected} 字节，实际 {len(data)} 字节"
         )
 
-    await to_thread.run_sync(_save_chunk_sync, file_hash, index, chunk_hash, data)
+    directory = chunks_dir(file_hash, owner.uuid)
+    await to_thread.run_sync(
+        _save_chunk_sync, directory, index, chunk_hash, data
+    )
     # upsert（而非 do_nothing）：磁盘分片被清理后重传同一分片可修复脏记录
     stmt = pg_insert(UploadChunk).values(
-        file_hash=file_hash, chunk_index=index, chunk_hash=chunk_hash
+        file_hash=file_hash, owner_user_uuid=owner.uuid,
+        chunk_index=index, chunk_hash=chunk_hash,
     )
     stmt = stmt.on_conflict_do_update(
-        index_elements=[UploadChunk.file_hash, UploadChunk.chunk_index],
+        index_elements=[UploadChunk.file_hash, UploadChunk.owner_user_uuid,
+                        UploadChunk.chunk_index],
         set_={"chunk_hash": chunk_hash},
     )
     await db.execute(stmt)
     received = await db.scalar(
         select(sa_func.count())
         .select_from(UploadChunk)
-        .where(UploadChunk.file_hash == file_hash)
+        .where(UploadChunk.file_hash == file_hash,
+               UploadChunk.owner_user_uuid == owner.uuid)
     )
     await db.commit()
     return int(received or 0)
@@ -316,10 +363,9 @@ async def receive_chunk(
 # ---------------------------------------------------------------------------
 
 
-def _merge_sync(file_hash: str, chunk_count: int, total_hash: str) -> tuple[Path, str]:
+def _merge_sync(directory: Path, chunk_count: int, total_hash: str) -> tuple[Path, str]:
     """顺序拼接分片到 <hash>.merging 并校验整体 MD5。返回 (临时路径, 实际哈希)。"""
-    directory = chunks_dir(file_hash)
-    merging = directory / f"{file_hash}.merging"
+    merging = directory / f"{directory.name}.merging"
     digest = hashlib.md5()
     try:
         with open(merging, "wb") as out:
@@ -369,12 +415,13 @@ def _finalize_merge_sync(merging: Path, target: Path, reused: bool) -> int:
     return target.stat().st_size
 
 
-async def merge_upload(db: AsyncSession, file_hash: str) -> dict:
+async def merge_upload(db: AsyncSession, owner: User, file_hash: str) -> dict:
     file_hash = _validate_hash(file_hash, "fileHash")
     # 行锁串行化并发 merge（重复 merge 幂等返回）
     result = await db.execute(
         select(UploadSession)
-        .where(UploadSession.file_hash == file_hash)
+        .where(UploadSession.file_hash == file_hash,
+               UploadSession.owner_user_uuid == owner.uuid)
         .with_for_update()
     )
     session = result.scalar_one_or_none()
@@ -382,29 +429,39 @@ async def merge_upload(db: AsyncSession, file_hash: str) -> dict:
         raise UploadError(404, "上传会话不存在，请先调用 init")
 
     if session.merged:
-        record = await db.get(UploadFile, file_hash)
-        path = record.path if record else (session.merged_path or "")
+        # 幂等返回；顺带修复本人缺失的秒传索引行
+        record = await db.get(UploadFile, (file_hash, owner.uuid))
+        if record is None:
+            path = session.merged_path or ""
+            if path and (upload_root() / path).is_file():
+                await register_instant(
+                    db, file_hash=file_hash, owner=owner,
+                    path=path, file_name=session.file_name, size=session.file_size,
+                )
+                await db.commit()
+        path = session.merged_path or ""
         return {
             "path": path,
-            "size": record.size if record else session.file_size,
+            "size": session.file_size,
             "hash": file_hash,
             "deduplicated": False,
         }
 
     # DB 层缺失检查
-    have = set(await get_uploaded_indexes(db, file_hash))
+    have = set(await get_uploaded_indexes(db, owner, file_hash))
     missing = sorted(set(range(session.chunk_count)) - have)
     if missing:
         preview = missing[:10]
         raise UploadError(400, f"缺少分片: {preview}{' ...' if len(missing) > 10 else ''}")
 
     # 磁盘层缺失检查（DB 有记录但文件被清理）
-    directory = chunks_dir(file_hash)
+    directory = chunks_dir(file_hash, owner.uuid)
     absent = [i for i in range(session.chunk_count) if not (directory / str(i)).is_file()]
     if absent:
         await db.execute(
             sa_delete(UploadChunk).where(
                 UploadChunk.file_hash == file_hash,
+                UploadChunk.owner_user_uuid == owner.uuid,
                 UploadChunk.chunk_index.in_(absent),
             )
         )
@@ -414,7 +471,7 @@ async def merge_upload(db: AsyncSession, file_hash: str) -> dict:
 
     try:
         merging, actual = await to_thread.run_sync(
-            _merge_sync, file_hash, session.chunk_count, session.total_hash
+            _merge_sync, directory, session.chunk_count, session.total_hash
         )
         target, reused = await to_thread.run_sync(
             _resolve_target_sync, session.file_name, file_hash, merging
@@ -429,17 +486,20 @@ async def merge_upload(db: AsyncSession, file_hash: str) -> dict:
 
     relative = target.relative_to(upload_root()).as_posix()
     await register_instant(
-        db, file_hash=file_hash, path=relative,
-        file_name=session.file_name, size=size,
+        db, file_hash=file_hash, owner=owner,
+        path=relative, file_name=session.file_name, size=size,
     )
     session.merged = True
     session.merged_path = relative
     session.last_error = None
     # 合并成功即清理：分片行与分片目录不再需要（秒传索引在 upload_files 表中，不受影响）
-    await db.execute(sa_delete(UploadChunk).where(UploadChunk.file_hash == file_hash))
+    await db.execute(sa_delete(UploadChunk).where(
+        UploadChunk.file_hash == file_hash,
+        UploadChunk.owner_user_uuid == owner.uuid,
+    ))
     await db.commit()
     await to_thread.run_sync(
-        partial(shutil.rmtree, chunks_dir(file_hash), ignore_errors=True)
+        partial(shutil.rmtree, directory, ignore_errors=True)
     )
     log.info(f"合并完成：{file_hash} -> {relative}（deduplicated={reused}，分片已清理）")
     return {"path": relative, "size": size, "hash": actual, "deduplicated": reused}
@@ -450,20 +510,41 @@ async def merge_upload(db: AsyncSession, file_hash: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def resolve_download(db: AsyncSession, file_hash: str) -> tuple[Path, str]:
-    """返回 (文件绝对路径, 下载文件名)。优先查秒传索引，其次查已合并会话。"""
+async def resolve_download(
+    db: AsyncSession, owner: User, file_hash: str
+) -> tuple[Path, str]:
+    """返回 (文件绝对路径, 下载文件名)。
+
+    优先查范围内可见的秒传索引（全局过滤自动注入）；其次回落到
+    本人已合并的会话（显式 owner 条件——会话表不纳入过滤，必须限本人，
+    防止通过他人会话绕过范围裁剪）。
+    """
     file_hash = _validate_hash(file_hash, "fileHash")
-    record = await db.get(UploadFile, file_hash)
+    result = await db.execute(
+        select(UploadFile)
+        .where(UploadFile.file_hash == file_hash)
+        .order_by(UploadFile.owner_user_uuid != owner.uuid, UploadFile.merged_at)
+        .limit(1)
+    )
+    record = result.scalar_one_or_none()
     if record is not None:
         path = upload_root() / record.path
         if path.is_file():
             return path, record.file_name
         await _drop_stale_index(db, record)
-    session = await db.get(UploadSession, file_hash)
-    if session is not None and session.merged and session.merged_path:
-        path = upload_root() / session.merged_path
+    session = await db.execute(
+        select(UploadSession)
+        .where(UploadSession.file_hash == file_hash,
+               UploadSession.owner_user_uuid == owner.uuid,
+               UploadSession.merged.is_(True),
+               UploadSession.merged_path.is_not(None))
+        .limit(1)
+    )
+    merged = session.scalar_one_or_none()
+    if merged is not None:
+        path = upload_root() / merged.merged_path
         if path.is_file():
-            return path, session.file_name
+            return path, merged.file_name
     raise UploadError(404, "文件不存在或尚未上传完成")
 
 
@@ -478,7 +559,8 @@ async def cleanup_expired_sessions(db: AsyncSession) -> int:
     - 未合并且超过过期时间的会话：删 DB 行（分片行级联）+ 删分片目录；
     - 已合并会话：分片目录与分片行不再需要，一并删除（秒传索引不受影响）。
 
-    返回本次删除的过期会话数。
+    本函数查询的会话/分片表不纳入数据权限过滤（协议状态），无请求
+    上下文的后台调度可直接调用。返回本次删除的过期会话数。
     """
     now = datetime.now(timezone.utc)
     expire_before = now - timedelta(hours=settings.UPLOAD_SESSION_EXPIRE_HOURS)
@@ -486,23 +568,34 @@ async def cleanup_expired_sessions(db: AsyncSession) -> int:
     removed = 0
 
     expired = await db.execute(
-        select(UploadSession.file_hash).where(
+        select(UploadSession.file_hash, UploadSession.owner_user_uuid).where(
             UploadSession.merged.is_(False),
             UploadSession.created_at < expire_before,
         )
     )
-    for file_hash in expired.scalars():
-        await db.execute(sa_delete(UploadChunk).where(UploadChunk.file_hash == file_hash))
-        await db.execute(sa_delete(UploadSession).where(UploadSession.file_hash == file_hash))
-        stale_dirs.append(chunks_dir(file_hash))
+    for file_hash, owner_uuid in expired.all():
+        await db.execute(sa_delete(UploadChunk).where(
+            UploadChunk.file_hash == file_hash,
+            UploadChunk.owner_user_uuid == owner_uuid,
+        ))
+        await db.execute(sa_delete(UploadSession).where(
+            UploadSession.file_hash == file_hash,
+            UploadSession.owner_user_uuid == owner_uuid,
+        ))
+        stale_dirs.append(chunks_dir(file_hash, owner_uuid))
         removed += 1
 
     merged = await db.execute(
-        select(UploadSession.file_hash).where(UploadSession.merged.is_(True))
+        select(UploadSession.file_hash, UploadSession.owner_user_uuid).where(
+            UploadSession.merged.is_(True)
+        )
     )
-    for file_hash in merged.scalars():
-        await db.execute(sa_delete(UploadChunk).where(UploadChunk.file_hash == file_hash))
-        stale_dirs.append(chunks_dir(file_hash))
+    for file_hash, owner_uuid in merged.all():
+        await db.execute(sa_delete(UploadChunk).where(
+            UploadChunk.file_hash == file_hash,
+            UploadChunk.owner_user_uuid == owner_uuid,
+        ))
+        stale_dirs.append(chunks_dir(file_hash, owner_uuid))
 
     await db.commit()
 

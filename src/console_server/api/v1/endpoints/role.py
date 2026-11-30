@@ -13,11 +13,15 @@ from console_server.core.constants import (
     ROLE_POST_API,
     ROLE_PUT_API,
     ROLE_ASSIGN_PERMISSION_API,
+    ROLE_ASSIGN_SCOPE_API,
     USER_GET_API,
     USER_ASSIGN_ROLE_API,
 )
+from console_server.core.data_scope import DataScope, scope_rank
+from console_server.core.data_scope_resolve import resolve_data_scope
 from console_server.db import database
 from console_server.model.rbac import User, Role, Permission, AuthorizationAudit, role_permissions, user_roles
+from console_server.model.department import Department
 from console_server.schema.common import PaginatedResponse, SuccessResponse
 from console_server.schema.user import UserInfoResponse
 from console_server.utils.associations import permission_responses, role_responses
@@ -30,6 +34,10 @@ from console_server.schema.role import (
     RolePermissionOptionsResponse,
 )
 from console_server.schema.permission import AssignPermissionsRequest
+from console_server.schema.department import (
+    RoleDataScopeResponse,
+    RoleDataScopeUpdateRequest,
+)
 from console_server.core.config import settings
 from console_server.schema.search import RoleSearchParams
 from console_server.utils.search import build_search_filters
@@ -505,3 +513,121 @@ async def get_role_permissions(
         role_id=cast(int, role.id),
         permission_ids=sorted(cast(int, permission.id) for permission in role.permissions),
     )
+
+
+def _grantable_scopes(operator_ctx) -> list[DataScope]:
+    """操作者可设置的档位集合，按档位从窄到宽排序供前端下拉展示。
+
+    注：CUSTOM 档还要求授权部门集合为操作者可见部门子集
+    （由 grantable 在实际提交时校验），此处按档位宽度展示。
+    """
+    return sorted(
+        (scope for scope in DataScope if scope_rank(scope) <= scope_rank(operator_ctx.scope)),
+        key=scope_rank,
+    )
+
+
+async def _get_role_for_scope_update(role_id: int, db: AsyncSession) -> Role:
+    result = await db.execute(
+        select(Role).where(Role.id == role_id).with_for_update()
+        .execution_options(populate_existing=True)
+        .options(selectinload(Role.dept_scopes))
+    )
+    role = result.scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Role not found")
+    if role.name == "admin" or not role.is_editable:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Role data scope cannot be changed")
+    return role
+
+
+async def _validate_scope_dept_ids(db: AsyncSession, dept_ids: list[int]) -> list[int]:
+    if not dept_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="CUSTOM scope requires at least one department")
+    unique_ids = sorted(set(dept_ids))
+    result = await db.execute(select(func.count()).select_from(Department)
+                              .where(Department.id.in_(unique_ids)))
+    if result.scalar_one() != len(unique_ids):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Department not found")
+    return unique_ids
+
+
+@router.get(
+    "/{role_id}/data-scope",
+    summary="获取角色数据范围",
+    description="返回角色数据范围档位、CUSTOM 授权部门及操作者可授予范围",
+    response_model=RoleDataScopeResponse,
+)
+async def get_role_data_scope(
+    role_id: int = Path(ge=1, description="角色 ID"),
+    current_user: User = Depends(require_any_permission(ROLE_GET_API, ROLE_ASSIGN_SCOPE_API)),
+    db: AsyncSession = Depends(database.get_db),
+) -> RoleDataScopeResponse:
+    result = await db.execute(select(Role).where(Role.id == role_id)
+                              .options(selectinload(Role.dept_scopes)))
+    role = result.scalar_one_or_none()
+    if role is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found")
+    operator_ctx = await resolve_data_scope(current_user, db)
+    grantable = _grantable_scopes(operator_ctx)
+    can_edit = (role.name != "admin" and bool(role.is_editable)
+                and operator_ctx.grantable(role.data_scope))
+    return RoleDataScopeResponse(
+        role_id=cast(int, role.id),
+        data_scope=role.data_scope or DataScope.SELF,
+        dept_ids=sorted(dept.id for dept in role.dept_scopes or []),
+        grantable_scopes=grantable,
+        editable=can_edit,
+    )
+
+
+@router.put(
+    "/{role_id}/data-scope",
+    summary="设置角色数据范围",
+    description="更新角色数据范围档位；CUSTOM 档需携带授权部门集合，变更写审计",
+    response_model=SuccessResponse,
+)
+async def update_role_data_scope(
+    body: RoleDataScopeUpdateRequest,
+    role_id: int = Path(ge=1, description="角色 ID"),
+    current_user: User = Depends(require_permission(ROLE_PATH, ROLE_ASSIGN_SCOPE_API)),
+    db: AsyncSession = Depends(database.get_db),
+) -> SuccessResponse:
+    role = await _get_role_for_scope_update(role_id, db)
+    operator_ctx = await resolve_data_scope(current_user, db)
+
+    old_scope = role.data_scope or DataScope.SELF
+    new_dept_ids: list[int] = []
+    if body.data_scope is DataScope.CUSTOM:
+        new_dept_ids = await _validate_scope_dept_ids(db, body.dept_ids)
+    # 越权防护：目标档位不得宽于操作者档位；CUSTOM 集合须为操作者可见部门子集
+    if not operator_ctx.grantable(body.data_scope, tuple(new_dept_ids)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="不能设置超出自身范围的数据范围")
+
+    if old_scope != body.data_scope or (
+        body.data_scope is DataScope.CUSTOM
+        and sorted(d.id for d in role.dept_scopes or []) != new_dept_ids
+    ):
+        db.add(AuthorizationAudit(
+            actor_id=current_user.id, target_type="role", target_id=role.id,
+            action="assign-scope",
+            before={"data_scope": old_scope.value,
+                    "dept_ids": sorted(d.id for d in role.dept_scopes or [])},
+            after={"data_scope": body.data_scope.value, "dept_ids": new_dept_ids},
+        ))
+        role.data_scope = body.data_scope
+        if body.data_scope is DataScope.CUSTOM:
+            result = await db.execute(
+                select(Department).where(Department.id.in_(new_dept_ids))
+                .with_for_update().execution_options(populate_existing=True)
+            )
+            role.dept_scopes = list(result.scalars().all())
+        else:
+            role.dept_scopes = []
+        role.updated_at = func.now()  # type: ignore
+    await db.commit()
+    return SuccessResponse()

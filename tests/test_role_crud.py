@@ -432,8 +432,10 @@ class RoleCrudTest(unittest.IsolatedAsyncioTestCase):
         names = {permission.name for permission in operator_role.permissions}
         self.assertEqual(names, {
             "api:role:*", "api:role:read", "api:role:create", "api:role:update",
-            "api:role:delete", "api:role:assign-permission", "api:user:assign-role",
-            "menu:role", "menu:dashboard", "menu:setting",
+            "api:role:delete", "api:role:assign-permission", "api:role:assign-scope",
+            "api:user:assign-role", "api:department:read", "api:order:read",
+            "menu:role", "menu:department", "menu:order",
+            "menu:dashboard", "menu:setting",
         })
         self.assertIn("menu:role", effective_capabilities(names))
         self.assertNotIn("menu:user", effective_capabilities(names))

@@ -6,13 +6,17 @@ from collections.abc import Iterable
 METHOD_ACTIONS = {"get": "read", "post": "create", "put": "update", "delete": "delete"}
 MODULE_ACTIONS = {
     "chat": ("use",),
-    "user": ("read", "create", "update", "delete", "assign-role"),
-    "role": ("read", "create", "update", "delete", "assign-permission"),
+    "user": ("read", "create", "update", "delete", "assign-role", "update-dept"),
+    "role": ("read", "create", "update", "delete", "assign-permission", "assign-scope"),
     "permission": ("read", "create", "update", "delete"),
     "upload": ("use",),
     # 通知：create/delete 管发布与撤销；read 标记“可见全部（含未发布）”，
     # 普通用户登录即可查看已发布列表，不依赖该能力。
     "notifications": ("read", "create", "update", "delete"),
+    # 部门管理（数据权限组织维度）
+    "department": ("read", "create", "update", "delete"),
+    # 订单（第一个 DataScoped 业务资源）
+    "order": ("read", "create", "update", "delete"),
 }
 MENU_READ_PERMISSIONS = {
     "menu:chat": "api:chat:use",
@@ -20,6 +24,8 @@ MENU_READ_PERMISSIONS = {
     "menu:role": "api:role:read",
     "menu:permission": "api:permission:read",
     "menu:upload": "api:upload:use",
+    "menu:department": "api:department:read",
+    "menu:order": "api:order:read",
 }
 PERMISSION_CODE_PATTERN = re.compile(
     r"^(?:api:\*|api:[a-z][a-z0-9_-]*:(?:\*|[a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)*)"

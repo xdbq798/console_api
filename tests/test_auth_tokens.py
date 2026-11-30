@@ -536,7 +536,9 @@ class PostgreSQLUuidTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(text(users_ddl))
             raw = await connection.get_raw_connection()
             await raw.driver_connection.execute(identity_ddl)
-            session_ddl = source.split("-- 登录会话：", 1)[1].split("BEGIN;", 1)[1].rsplit("COMMIT;", 1)[0]
+            session_ddl = (source.split("-- 登录会话：", 1)[1]
+                           .split("BEGIN;", 1)[1]
+                           .split("COMMIT;", 1)[0])
             session_ddl = session_ddl.replace('"public".', f'"{self.schema}".')
             await connection.execute(text(f'SET LOCAL search_path TO "{self.schema}"'))
             await raw.driver_connection.execute(session_ddl)

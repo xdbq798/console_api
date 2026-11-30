@@ -1,6 +1,6 @@
 from typing import List, cast
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -13,10 +13,12 @@ from console_server.core.constants import (
     USER_GET_API,
     USER_DELETE_API,
     USER_ASSIGN_ROLE_API,
+    USER_UPDATE_DEPT_API,
 )
 
 from console_server.db import database
 from console_server.model.rbac import User, Role, AuthorizationAudit
+from console_server.model.department import Department
 from console_server.schema.common import SuccessResponse
 from console_server.schema.permission import PermissionResponse
 from console_server.schema.user import (
@@ -28,6 +30,7 @@ from console_server.schema.user import (
     UserDetailResponse,
     UserRolesRequest,
     UserRoleOptionsResponse,
+    UserDeptUpdateRequest,
 )
 from console_server.schema.role import (
     AssignRolesRequest,
@@ -52,6 +55,16 @@ from console_server.api.v1.endpoints.notifications import (
 router = APIRouter(prefix=f"/{USER_PATH}", tags=[USER_PATH])
 
 
+async def _load_dept(user: User, db: AsyncSession) -> None:
+    """单独加载用户部门关系。
+
+    FOR UPDATE 不能作用于外连接的可空侧（PG FeatureNotSupportedError），
+    因此带行锁的用户查询不 join departments，锁定后再补加载部门供
+    _user_info 序列化使用。
+    """
+    await db.refresh(user, ["dept"])
+
+
 async def _get_user_or_404(user_id: int, db: AsyncSession, *, for_update: bool = False) -> User:
     """查询用户并预加载角色；用户不存在时返回 404。"""
     query = (
@@ -59,18 +72,25 @@ async def _get_user_or_404(user_id: int, db: AsyncSession, *, for_update: bool =
         .options(selectinload(User.roles).selectinload(Role.permissions))
     )
     if for_update:
+        # 行锁查询不 join 部门（外连接可空侧不能 FOR UPDATE），锁定后补加载。
         query = query.with_for_update().execution_options(populate_existing=True)
+    else:
+        query = query.options(joinedload(User.dept))
     result = await db.execute(query)
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     if for_update:
+        await _load_dept(user, db)
         await _get_roles_by_ids([cast(int, role.id) for role in user.roles], db, for_update=True)
     return user
 
 
 def _user_info(user: User) -> UserInfoResponse:
-    """构建用户展示信息，对管理员账号统一执行编辑和删除保护。"""
+    """构建用户展示信息，对管理员账号统一执行编辑和删除保护。
+
+    调用方需预加载 dept 关系（joinedload），否则异步环境下访问会触发懒加载错误。
+    """
     is_admin = any(role.name == "admin" for role in user.roles)
     return UserInfoResponse(
         id=cast(int, user.id),
@@ -80,6 +100,8 @@ def _user_info(user: User) -> UserInfoResponse:
         is_active=cast(bool, user.is_active),
         is_deletable=bool(user.is_deletable) and not is_admin,
         is_editable=bool(user.is_editable) and not is_admin,
+        dept_id=cast(int | None, user.dept_id),
+        dept_name=cast(str | None, user.dept.name) if user.dept is not None else None,
     )
 
 
@@ -282,6 +304,7 @@ async def disable_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="User not found"
         )
+    await _load_dept(user, db)
     await _get_roles_by_ids([cast(int, role.id) for role in user.roles], db, for_update=True)
     is_active = role_request.is_active
     _ensure_editable(user, current_user, is_active)
@@ -320,6 +343,7 @@ async def _get_user_for_role_update(
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    await _load_dept(user, db)
     if not _user_info(user).is_editable:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="该用户的角色不可修改"
@@ -421,6 +445,44 @@ async def update_user_roles(
     user = await _get_user_for_role_update(user_id, current_user, db)
     roles = await _get_roles_by_ids(role_request.role_ids, db)
     await _save_user_roles(user, roles, db, current_user)
+    return _user_detail(await _get_user_or_404(user_id, db))
+
+
+@router.put(
+    "/{user_id}/update-dept",
+    summary="调整用户部门",
+    description="调整用户归属部门并记录审计，需要独立的用户部门调整权限。",
+    response_model=UserDetailResponse,
+)
+async def update_user_dept(
+    user_id: int,
+    dept_request: UserDeptUpdateRequest,
+    current_user: User = Depends(require_permission(USER_PATH, USER_UPDATE_DEPT_API)),
+    db: AsyncSession = Depends(database.get_db),
+) -> UserDetailResponse:
+    """调整用户归属部门；保护账号不可调整，目标部门必须存在且启用。"""
+    user = await _get_user_or_404(user_id, db, for_update=True)
+    if not _user_info(user).is_editable:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该用户不可编辑")
+    dept = cast(
+        Department | None,
+        (await db.execute(
+            select(Department).where(Department.id == dept_request.dept_id)
+        )).scalar_one_or_none(),
+    )
+    if dept is None or not dept.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="目标部门不存在或已停用"
+        )
+    if user.dept_id != dept_request.dept_id:
+        db.add(AuthorizationAudit(
+            actor_id=current_user.id, target_type="user", target_id=user.id,
+            action="update-dept", before={"dept_id": user.dept_id},
+            after={"dept_id": dept_request.dept_id},
+        ))
+        user.dept_id = dept_request.dept_id
+        db.add(user)
+        await _commit_user_changes(db)
     return _user_detail(await _get_user_or_404(user_id, db))
 
 
@@ -577,11 +639,11 @@ async def read_users(
     total = count_result.scalar_one()
 
     # 按唯一 ID 固定查询顺序，确保分页结果稳定。
-    # 预加载 roles，避免序列化时触发懒加载（async 环境中会触发 greenlet 错误）
+    # 预加载 roles 和 dept，避免序列化时触发懒加载（async 环境中会触发 greenlet 错误）
     result = await db.execute(
         select(User)
         .where(*filters)
-        .options(selectinload(User.roles))
+        .options(selectinload(User.roles), joinedload(User.dept))
         .order_by(User.id.asc())
         .offset(offset)
         .limit(page_size)

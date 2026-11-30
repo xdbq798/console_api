@@ -599,41 +599,55 @@ COMMIT;
 
 
 -- ----------------------------
--- 断点续传 + 秒传
--- upload_sessions：上传会话（fileHash 维度；重复 init 校验元信息一致后复用）
--- upload_chunks：已收分片（PK 去重，重复分片幂等）
--- upload_files：秒传索引（merge 成功才写入，独立于会话生命周期）
+-- 断点续传 + 秒传（数据权限隔离版）
+-- upload_sessions：上传会话，PK (file_hash, owner_user_uuid) 按用户隔离；
+--                  创建时快照归属（调岗不追溯）。协议状态，不纳入行级过滤
+-- upload_chunks：已收分片，复合外键跟随会话
+-- upload_files：秒传索引，PK (file_hash, owner_user_uuid)，继承 DataScopedPkMixin
+--               纳入全局行级过滤——秒传命中与下载按数据范围裁剪
+-- 详见 docs/数据权限设计方案.md §7 阶段三
 -- ----------------------------
 BEGIN;
 CREATE TABLE IF NOT EXISTS upload_sessions (
-    file_hash   VARCHAR(32) PRIMARY KEY,
-    file_name   VARCHAR(512) NOT NULL,
-    file_size   BIGINT NOT NULL,
-    chunk_size  INTEGER NOT NULL,
-    chunk_count INTEGER NOT NULL,
-    total_hash  VARCHAR(32) NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    merged      BOOLEAN NOT NULL DEFAULT FALSE,
-    merged_path VARCHAR(1024),
-    last_error  VARCHAR(256)
+    file_hash       VARCHAR(32) NOT NULL,
+    owner_user_uuid UUID NOT NULL REFERENCES users(uuid) ON DELETE CASCADE,
+    dept_id         BIGINT REFERENCES departments(id) ON DELETE SET NULL,
+    file_name       VARCHAR(512) NOT NULL,
+    file_size       BIGINT NOT NULL,
+    chunk_size      INTEGER NOT NULL,
+    chunk_count     INTEGER NOT NULL,
+    total_hash      VARCHAR(32) NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    merged          BOOLEAN NOT NULL DEFAULT FALSE,
+    merged_path     VARCHAR(1024),
+    last_error      VARCHAR(256),
+    PRIMARY KEY (file_hash, owner_user_uuid)
 );
+CREATE INDEX IF NOT EXISTS ix_upload_sessions_dept_id ON upload_sessions (dept_id);
 
 CREATE TABLE IF NOT EXISTS upload_chunks (
-    file_hash   VARCHAR(32) NOT NULL REFERENCES upload_sessions(file_hash) ON DELETE CASCADE,
-    chunk_index INTEGER NOT NULL,
-    chunk_hash  VARCHAR(32) NOT NULL,
-    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (file_hash, chunk_index)
+    file_hash       VARCHAR(32) NOT NULL,
+    owner_user_uuid UUID NOT NULL,
+    chunk_index     INTEGER NOT NULL,
+    chunk_hash      VARCHAR(32) NOT NULL,
+    uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_hash, owner_user_uuid, chunk_index),
+    FOREIGN KEY (file_hash, owner_user_uuid)
+        REFERENCES upload_sessions(file_hash, owner_user_uuid) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS upload_files (
-    file_hash  VARCHAR(32) PRIMARY KEY,
-    path       VARCHAR(1024) NOT NULL,
-    file_name  VARCHAR(512) NOT NULL,
-    size       BIGINT NOT NULL,
-    merged_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    file_hash       VARCHAR(32) NOT NULL,
+    owner_user_uuid UUID NOT NULL REFERENCES users(uuid) ON DELETE RESTRICT,
+    dept_id         BIGINT REFERENCES departments(id) ON DELETE RESTRICT,
+    path            VARCHAR(1024) NOT NULL,
+    file_name       VARCHAR(512) NOT NULL,
+    size            BIGINT NOT NULL,
+    merged_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_hash, owner_user_uuid)
 );
+CREATE INDEX IF NOT EXISTS ix_upload_files_dept_id ON upload_files (dept_id);
 COMMIT;
 
 
@@ -684,3 +698,244 @@ INSERT INTO public.permissions (name, display_name, description, is_editable, is
 VALUES ('api:notifications:*', '通知发布管理', '创建、撤销系统发布通知（api:notifications:create / delete）', false, false)
 ON CONFLICT (name) DO NOTHING;
 COMMIT;
+
+
+-- ----------------------------
+-- 数据权限（Data Scope）基座：部门树 + 角色数据范围
+-- 详见 docs/数据权限设计方案.md；幂等可重复执行
+-- ----------------------------
+BEGIN;
+CREATE TABLE IF NOT EXISTS departments (
+    id           BIGSERIAL PRIMARY KEY,
+    name         VARCHAR(100) NOT NULL,
+    parent_id    BIGINT REFERENCES departments(id) ON DELETE SET NULL,
+    -- 物化路径形如 /1/5/12/（含自身 id，恒以 / 结尾），"部门及以下"用前缀匹配
+    path         VARCHAR(500) NOT NULL DEFAULT '/',
+    is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+    is_editable  BOOLEAN NOT NULL DEFAULT TRUE,
+    is_deletable BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_departments_path ON departments (path);
+CREATE INDEX IF NOT EXISTS ix_departments_name ON departments (name);
+CREATE INDEX IF NOT EXISTS ix_departments_parent_id ON departments (parent_id);
+
+-- CUSTOM 档角色的授权部门集合
+CREATE TABLE IF NOT EXISTS role_dept_scopes (
+    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    dept_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    PRIMARY KEY (role_id, dept_id)
+);
+COMMIT;
+
+-- roles.data_scope：数据范围档位（默认 SELF 最小权限）；users.dept_id：归属部门
+BEGIN;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS data_scope VARCHAR(20) NOT NULL DEFAULT 'SELF';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS dept_id BIGINT REFERENCES departments(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS ix_users_dept_id ON users (dept_id);
+COMMIT;
+
+-- 种子数据：根部门 + 部门管理权限/菜单 + 角色授权操作
+BEGIN;
+INSERT INTO public.departments (id, name, parent_id, path)
+VALUES (1, '总部', NULL, '/1/')
+ON CONFLICT (id) DO NOTHING;
+SELECT setval('public.departments_id_seq', GREATEST((SELECT COALESCE(MAX(id), 0) FROM public.departments), 1));
+
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:department:*', '部门：资料维护', '部门树管理（api:department:read / create / update / delete）', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:department:create', '部门：新增', '创建部门节点', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:department:delete', '部门：删除', '删除部门节点', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:department:read', '部门：查询', '查询部门树', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:department:update', '部门：编辑', '更新/移动部门节点', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:role:assign-scope', '角色：设置数据范围', '调整角色数据范围档位与 CUSTOM 授权部门', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('menu:department', '部门管理菜单', '部门管理页菜单可见性', false, false)
+ON CONFLICT (name) DO NOTHING;
+
+-- admin 通过 api:* 通配自动覆盖新增权限；这里只补数据范围基线：
+-- admin 角色必须 ALL（否则全局管理员将看不到任何业务数据）
+UPDATE public.roles SET data_scope = 'ALL' WHERE name = 'admin';
+-- 角色管理员补授权：设置角色数据范围 + 部门查询（CUSTOM 部门多选回显）
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM public.roles r CROSS JOIN public.permissions p
+WHERE r.name = 'role_admin' AND p.name IN ('api:role:assign-scope', 'api:department:read', 'menu:department')
+ON CONFLICT DO NOTHING;
+COMMIT;
+
+-- ----------------------------
+-- 阶段二：订单表（第一个 DataScoped 业务资源）
+-- 详见 docs/数据权限设计方案.md §3.4；幂等可重复执行
+-- ----------------------------
+BEGIN;
+CREATE TABLE IF NOT EXISTS orders (
+    id               BIGSERIAL PRIMARY KEY,
+    -- 数据权限归属字段（创建时快照固化，调岗不追溯）
+    owner_user_uuid  UUID NOT NULL REFERENCES users(uuid) ON DELETE RESTRICT,
+    dept_id          BIGINT NOT NULL REFERENCES departments(id) ON DELETE RESTRICT,
+    -- 业务字段
+    title            VARCHAR(200) NOT NULL,
+    amount           NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    status           VARCHAR(20) NOT NULL DEFAULT 'pending',
+    remark           TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_orders_owner_user_uuid ON orders (owner_user_uuid);
+CREATE INDEX IF NOT EXISTS ix_orders_dept_id ON orders (dept_id);
+CREATE INDEX IF NOT EXISTS ix_orders_status ON orders (status);
+COMMIT;
+
+-- 种子数据：订单权限 + 菜单
+BEGIN;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:order:read', '订单：查询', '查询数据范围内可见的订单列表与详情', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:order:create', '订单：新增', '创建订单（归属部门取创建人快照）', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:order:update', '订单：编辑', '更新范围内可见订单的业务字段', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:order:delete', '订单：删除', '删除范围内可见的订单', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('menu:order', '订单菜单', '订单管理页菜单可见性', false, false)
+ON CONFLICT (name) DO NOTHING;
+
+-- 角色管理员补授权：订单查询 + 菜单（与部门基线一致，便于配置范围时自检）
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM public.roles r CROSS JOIN public.permissions p
+WHERE r.name = 'role_admin' AND p.name IN ('api:order:read', 'menu:order')
+ON CONFLICT DO NOTHING;
+COMMIT;
+
+
+-- ----------------------------
+-- 迁移：upload 表结构升级为按用户隔离（数据权限阶段三）
+-- 仅对仍为旧结构（file_hash 单列主键）且表内无数据的环境生效；
+-- 旧表有数据时跳过并给出提示（需人工处理后再手动执行）。
+-- ----------------------------
+DO $$
+DECLARE
+    has_table BOOLEAN;
+    is_old_layout BOOLEAN;
+    has_rows BOOLEAN;
+BEGIN
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_name = 'upload_sessions'
+          AND table_schema = current_schema()
+    ) INTO has_table;
+
+    IF has_table THEN
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.table_constraints
+            WHERE table_name = 'upload_sessions'
+              AND table_schema = current_schema()
+              AND constraint_type = 'PRIMARY KEY'
+        ) AND NOT EXISTS (
+            SELECT 1
+            FROM information_schema.key_column_usage k
+            JOIN information_schema.table_constraints tc
+              ON tc.constraint_name = k.constraint_name
+             AND tc.constraint_schema = k.constraint_schema
+            WHERE k.table_name = 'upload_sessions'
+              AND k.table_schema = current_schema()
+              AND tc.constraint_type = 'PRIMARY KEY'
+              AND k.column_name = 'owner_user_uuid'
+        ) INTO is_old_layout;
+
+        IF NOT is_old_layout THEN
+            RAISE NOTICE 'upload 表已是新结构，跳过迁移';
+            RETURN;
+        END IF;
+
+        SELECT EXISTS (SELECT 1 FROM upload_sessions)
+            OR EXISTS (SELECT 1 FROM upload_files) INTO has_rows;
+        IF has_rows THEN
+            RAISE NOTICE 'upload 表存在数据，跳过迁移：请先归档/清理数据后手动重建（新结构见上方建表语句）';
+            RETURN;
+        END IF;
+
+        DROP TABLE IF EXISTS upload_chunks CASCADE;
+        DROP TABLE IF EXISTS upload_files CASCADE;
+        DROP TABLE IF EXISTS upload_sessions CASCADE;
+    END IF;
+    -- 表不存在（全新环境或已清理）时同样走重建
+
+    CREATE TABLE upload_sessions (
+        file_hash       VARCHAR(32) NOT NULL,
+        owner_user_uuid UUID NOT NULL REFERENCES users(uuid) ON DELETE CASCADE,
+        dept_id         BIGINT REFERENCES departments(id) ON DELETE SET NULL,
+        file_name       VARCHAR(512) NOT NULL,
+        file_size       BIGINT NOT NULL,
+        chunk_size      INTEGER NOT NULL,
+        chunk_count     INTEGER NOT NULL,
+        total_hash      VARCHAR(32) NOT NULL,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        merged          BOOLEAN NOT NULL DEFAULT FALSE,
+        merged_path     VARCHAR(1024),
+        last_error      VARCHAR(256),
+        PRIMARY KEY (file_hash, owner_user_uuid)
+    );
+    CREATE INDEX ix_upload_sessions_dept_id ON upload_sessions (dept_id);
+
+    CREATE TABLE upload_chunks (
+        file_hash       VARCHAR(32) NOT NULL,
+        owner_user_uuid UUID NOT NULL,
+        chunk_index     INTEGER NOT NULL,
+        chunk_hash      VARCHAR(32) NOT NULL,
+        uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (file_hash, owner_user_uuid, chunk_index),
+        FOREIGN KEY (file_hash, owner_user_uuid)
+            REFERENCES upload_sessions(file_hash, owner_user_uuid) ON DELETE CASCADE
+    );
+
+    CREATE TABLE upload_files (
+        file_hash       VARCHAR(32) NOT NULL,
+        owner_user_uuid UUID NOT NULL REFERENCES users(uuid) ON DELETE RESTRICT,
+        dept_id         BIGINT REFERENCES departments(id) ON DELETE RESTRICT,
+        path            VARCHAR(1024) NOT NULL,
+        file_name       VARCHAR(512) NOT NULL,
+        size            BIGINT NOT NULL,
+        merged_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (file_hash, owner_user_uuid)
+    );
+    CREATE INDEX ix_upload_files_dept_id ON upload_files (dept_id);
+    RAISE NOTICE 'upload 表已按用户隔离结构就绪';
+END $$;
+
+-- 无部门用户兜底归属总部（幂等：仅修正 dept_id 为空的行，总部部门不存在时跳过）
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.departments WHERE id = 1) THEN
+        UPDATE public.users
+        SET dept_id = 1, updated_at = CURRENT_TIMESTAMP
+        WHERE dept_id IS NULL;
+        RAISE NOTICE '无部门用户已兜底归属总部(id=1)';
+    END IF;
+END $$;
+
+-- 用户部门调整权限（api:* 通配自动覆盖管理员；用户管理员显式补授）
+INSERT INTO public.permissions (name, display_name, description, is_editable, is_deletable)
+VALUES ('api:user:update-dept', '用户：调整部门', '调整用户归属部门', false, false)
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM public.roles r CROSS JOIN public.permissions p
+WHERE r.name IN ('admin', 'user_admin') AND p.name = 'api:user:update-dept'
+ON CONFLICT DO NOTHING;

@@ -9,6 +9,8 @@ from .endpoints import (
     role,
     permission,
     notifications,
+    department,
+    order,
 )
 
 v1_router = APIRouter(prefix="/v1")
@@ -20,3 +22,5 @@ v1_router.include_router(user.router)
 v1_router.include_router(role.router)
 v1_router.include_router(permission.router)
 v1_router.include_router(notifications.router)
+v1_router.include_router(department.router)
+v1_router.include_router(order.router)

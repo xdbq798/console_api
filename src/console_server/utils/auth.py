@@ -19,6 +19,9 @@ from console_server.model.auth_session import AuthSession
 from console_server.core.config import settings
 from console_server.core import redis as redis_module
 from console_server.core.permissions import has_permission, can_grant
+from console_server.core.data_scope import DataScopeContext
+from console_server.core.data_scope_filter import set_data_scope_ctx
+from console_server.core.data_scope_resolve import resolve_data_scope
 
 
 # 密码加密上下文
@@ -409,6 +412,31 @@ def require_any_permission(*required_permissions: str):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail=f"需要权限：{' 或 '.join(required_permissions)}")
     return permission_checker
+
+
+def require_data_permission(resource: str, action: str):
+    """数据权限统一入口：功能鉴权 + 数据范围解析一步完成。
+
+    Args:
+        resource: 资源模块名（如 "order"，与权限编码 api:资源:动作 一致）；
+        action: 动作名（如 "read"/"create"，注意不是完整权限编码）。
+
+    返回 DataScopeContext；上下文同时写入数据库会话，触发
+    core/data_scope_filter 的全局行级过滤（fail-closed）。
+    """
+    if ":" in resource or ":" in action:
+        raise ValueError("resource/action 必须是纯模块名与动作名")
+    required = f"api:{resource}:{action}"
+
+    async def data_scope_checker(
+        current_user: User = Depends(require_any_permission(required)),
+        db: AsyncSession = Depends(database.get_db),
+    ) -> DataScopeContext:
+        ctx = await resolve_data_scope(current_user, db)
+        set_data_scope_ctx(db, ctx)
+        return ctx
+
+    return data_scope_checker
 
 
 def ensure_grantable(user: User, permissions) -> None:
