@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from pydantic import ValidationError
-from console_server.core.config import Settings
-from console_server.core import environment
+from console_api.core.config import Settings
+from console_api.core import environment
 
 
 class SigningConfigTests(unittest.TestCase):

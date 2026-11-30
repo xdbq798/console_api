@@ -13,13 +13,13 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 import test_auth_tokens as token_tests
-from console_server.api.v1.endpoints import chat
-from console_server.core.config import Settings, settings
-from console_server.core.permissions import effective_capabilities
-from console_server.db.database import get_db
-from console_server.model.rbac import Permission, Role, User, user_roles
-from console_server.schema.chat import ChatRequest
-from console_server.services import deepseek
+from console_api.api.v1.endpoints import chat
+from console_api.core.config import Settings, settings
+from console_api.core.permissions import effective_capabilities
+from console_api.db.database import get_db
+from console_api.model.rbac import Permission, Role, User, user_roles
+from console_api.schema.chat import ChatRequest
+from console_api.services import deepseek
 
 
 CLIENT_FACTORY = httpx.AsyncClient

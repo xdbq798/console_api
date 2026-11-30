@@ -20,7 +20,7 @@ services:
     restart: unless-stopped
 
   backend:
-    image: ${CONSOLE_IMAGE:-console-server:local}
+    image: ${CONSOLE_IMAGE:-console-api:local}
     build:
       context: .
       dockerfile: Dockerfile
@@ -90,7 +90,7 @@ services:
   web:
     image: ${CONSOLE_WEB_IMAGE:-console-web:local}
     build:
-      context: ../react-console-ui
+      context: ../console-web
       dockerfile: Dockerfile
     environment:
       # Nginx 反代目标 = compose 内后端服务名:容器端口（PORT 来自部署 env 文件）

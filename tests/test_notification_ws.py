@@ -21,12 +21,12 @@ with redirect_stdout(io.StringIO()):
     import httpx
     import socketio
     import uvicorn
-    from console_server.db import database
-    from console_server.model.auth_session import AuthSession
-    from console_server.model.common import Base
-    from console_server.model.rbac import User
-    from console_server.utils.auth import get_password_hash, issue_session_tokens
-    from console_server.ws.server import sio
+    from console_api.db import database
+    from console_api.model.auth_session import AuthSession
+    from console_api.model.common import Base
+    from console_api.model.rbac import User
+    from console_api.utils.auth import get_password_hash, issue_session_tokens
+    from console_api.ws.server import sio
 
 import test_user_crud as user_tests  # AsyncSessionAdapter
 from test_ws import _PatchedSessionFactory, _make_user
@@ -62,7 +62,7 @@ class NotificationWsE2ETests(unittest.IsolatedAsyncioTestCase):
         async def override_get_db():
             yield user_tests.AsyncSessionAdapter(self.db_session)
 
-        from console_server.main import app, socket_app
+        from console_api.main import app, socket_app
         app.dependency_overrides[database.get_db] = override_get_db
         self.addCleanup(app.dependency_overrides.pop, database.get_db)
 

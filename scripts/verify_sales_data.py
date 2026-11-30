@@ -16,15 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from console_server.core.data_scope import DataScope
-from console_server.core.data_scope_filter import (
+from console_api.core.data_scope import DataScope
+from console_api.core.data_scope_filter import (
     data_scope_exemption, set_data_scope_ctx)
-from console_server.core.data_scope_resolve import resolve_data_scope
-from console_server.db.database import AsyncSessionLocal
-from console_server.model.department import Department
-from console_server.model.order import Order, ORDER_STATUSES
-from console_server.model.rbac import Role, User
-from console_server.utils.auth import pwd_context
+from console_api.core.data_scope_resolve import resolve_data_scope
+from console_api.db.database import AsyncSessionLocal
+from console_api.model.department import Department
+from console_api.model.order import Order, ORDER_STATUSES
+from console_api.model.rbac import Role, User
+from console_api.utils.auth import pwd_context
 
 SALES_EMAILS = [
     "sales.director@example.com", "sales.m1@example.com", "sales.m2@example.com",

@@ -269,7 +269,7 @@ btn:home:delete
 
 ```python
 from fastapi import Depends
-from console_server.utils.auth import require_permission, require_any_permission
+from console_api.utils.auth import require_permission, require_any_permission
 
 # 普通维护权限与授权权限分别检查。
 current_user = Depends(require_permission("user", "api:user:update"))
@@ -379,7 +379,7 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ```toml
 [tool.hatch.build.targets.wheel]
-packages = ["src.console_server"]
+packages = ["src.console_api"]
 
 [build-system]
 requires = ["hatchling"]

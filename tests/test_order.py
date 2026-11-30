@@ -12,14 +12,14 @@ from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from console_server.api.v1.endpoints.order import router as order_router
-from console_server.core.data_scope import DataScope
-from console_server.db.database import get_db
-from console_server.model.common import Base
-from console_server.model.department import Department
-from console_server.model.order import Order
-from console_server.model.rbac import Permission, Role, User
-from console_server.utils.auth import get_current_user
+from console_api.api.v1.endpoints.order import router as order_router
+from console_api.core.data_scope import DataScope
+from console_api.db.database import get_db
+from console_api.model.common import Base
+from console_api.model.department import Department
+from console_api.model.order import Order
+from console_api.model.rbac import Permission, Role, User
+from console_api.utils.auth import get_current_user
 
 
 class DatabaseAdapter:
@@ -335,7 +335,7 @@ class OrderApiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stats_exemption_audited_for_all_scope(self):
         """ALL 档豁免查询写 exempt_query 审计（含 reason）。"""
-        from console_server.model.rbac import AuthorizationAudit
+        from console_api.model.rbac import AuthorizationAudit
 
         self.current_user = self.admin
         status_code, _ = await self.request("GET", "/order/stats")
@@ -352,7 +352,7 @@ class OrderApiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stats_no_exemption_for_scoped_user(self):
         """非 ALL 档不产生豁免，也不写豁免审计。"""
-        from console_server.model.rbac import AuthorizationAudit
+        from console_api.model.rbac import AuthorizationAudit
 
         self.current_user = self.alice
         status_code, data = await self.request("GET", "/order/stats")
@@ -371,7 +371,7 @@ class OrderApiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_column_aggregate_fail_closed_without_ctx(self):
         """阶段三加固：无上下文时列聚合查询同样返回空集（fail-closed）。"""
-        from console_server.core.data_scope_filter import (
+        from console_api.core.data_scope_filter import (
             DATA_SCOPE_CTX_KEY, DATA_SCOPE_SKIP_KEY,
         )
         from sqlalchemy import func

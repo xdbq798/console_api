@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 with redirect_stdout(io.StringIO()):
-    from console_server.api.v1.endpoints.permission import remove_permission
-    from console_server.api.v1.endpoints.role import remove_role, update_role_permissions
-    from console_server.api.v1.endpoints.user import update_user_roles
-    from console_server.model.common import Base
-    from console_server.model.rbac import Permission, Role, User, role_permissions, user_roles
-    from console_server.schema.permission import AssignPermissionsRequest
-    from console_server.schema.user import UserRolesRequest
+    from console_api.api.v1.endpoints.permission import remove_permission
+    from console_api.api.v1.endpoints.role import remove_role, update_role_permissions
+    from console_api.api.v1.endpoints.user import update_user_roles
+    from console_api.model.common import Base
+    from console_api.model.rbac import Permission, Role, User, role_permissions, user_roles
+    from console_api.schema.permission import AssignPermissionsRequest
+    from console_api.schema.user import UserRolesRequest
 
 
 class CommitGate:

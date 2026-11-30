@@ -26,7 +26,7 @@ CHAT_STREAM_TIMEOUT_SECONDS=300
 安装后端依赖并启动开发环境：
 
 ```bash
-cd console_server
+cd console_api
 uv sync
 bash scripts/start.sh dev
 ```
@@ -34,7 +34,7 @@ bash scripts/start.sh dev
 另一个终端启动前端，Vite 已将 `/api` 代理到本地 8000 端口：
 
 ```bash
-cd react-console-ui
+cd console-web
 pnpm install
 pnpm dev
 ```

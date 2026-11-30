@@ -12,13 +12,13 @@ from sqlalchemy import create_engine, event, func, insert, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from console_server.api.v1.endpoints.role import router
-from console_server.api.v1.endpoints.user import router as user_router
-from console_server.db.database import get_db
-from console_server.core.permissions import effective_capabilities
-from console_server.model.common import Base
-from console_server.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions, user_roles
-from console_server.utils.auth import get_current_user, require_permission
+from console_api.api.v1.endpoints.role import router
+from console_api.api.v1.endpoints.user import router as user_router
+from console_api.db.database import get_db
+from console_api.core.permissions import effective_capabilities
+from console_api.model.common import Base
+from console_api.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions, user_roles
+from console_api.utils.auth import get_current_user, require_permission
 
 
 class DatabaseAdapter:

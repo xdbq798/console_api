@@ -15,13 +15,13 @@ import httpx
 with redirect_stdout(io.StringIO()):
     import test_auth_tokens as token_tests
     import test_user_crud as user_tests
-    from console_server.api.v1.endpoints import notifications
-    from console_server.model.auth_session import AuthSession
-    from console_server.model.common import Base
-    from console_server.model.notice import NOTICE_STATUS_PENDING, NOTICE_STATUS_PUBLISHED, Notice
-    from console_server.model.rbac import Permission, Role, User
-    from console_server.services import notice as notice_service
-    from console_server.utils.auth import get_password_hash, issue_session_tokens
+    from console_api.api.v1.endpoints import notifications
+    from console_api.model.auth_session import AuthSession
+    from console_api.model.common import Base
+    from console_api.model.notice import NOTICE_STATUS_PENDING, NOTICE_STATUS_PUBLISHED, Notice
+    from console_api.model.rbac import Permission, Role, User
+    from console_api.services import notice as notice_service
+    from console_api.utils.auth import get_password_hash, issue_session_tokens
 
 NOW = datetime.now(timezone.utc)
 

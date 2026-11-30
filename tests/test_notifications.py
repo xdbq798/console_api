@@ -9,8 +9,8 @@ import httpx
 
 with redirect_stdout(io.StringIO()):
     import test_auth_tokens as token_tests
-    from console_server.api.v1.endpoints import notifications
-    from console_server.ws import manager
+    from console_api.api.v1.endpoints import notifications
+    from console_api.ws import manager
 
 
 class NotificationEndpointTests(unittest.IsolatedAsyncioTestCase):
@@ -76,9 +76,9 @@ class NotifyUserStatusToAdminsTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
-        from console_server.model.common import Base
-        from console_server.model.rbac import Permission, Role, User
-        from console_server.utils.auth import get_password_hash
+        from console_api.model.common import Base
+        from console_api.model.rbac import Permission, Role, User
+        from console_api.utils.auth import get_password_hash
 
         self.engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(self.engine)
@@ -96,8 +96,8 @@ class NotifyUserStatusToAdminsTests(unittest.IsolatedAsyncioTestCase):
             db.commit()
 
     def _make_user(self, db, name, email, *, is_active=True, is_editable=False, roles=None):
-        from console_server.model.rbac import User
-        from console_server.utils.auth import get_password_hash
+        from console_api.model.rbac import User
+        from console_api.utils.auth import get_password_hash
         user = User(name=name, email=email, password=get_password_hash("password123"),
                     is_active=is_active, is_editable=is_editable)
         if roles is None:
@@ -112,7 +112,7 @@ class NotifyUserStatusToAdminsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_notifies_only_active_admins_on_deactivation(self):
         import asyncio
-        from console_server.api.v1.endpoints.notifications import notify_user_status_to_admins
+        from console_api.api.v1.endpoints.notifications import notify_user_status_to_admins
 
         pushed = []
 
@@ -140,7 +140,7 @@ class NotifyUserStatusToAdminsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({data["id"] for _, _, data in pushed}), 1)
 
     async def test_enable_notification_uses_success_level(self):
-        from console_server.api.v1.endpoints.notifications import notify_user_status_to_admins
+        from console_api.api.v1.endpoints.notifications import notify_user_status_to_admins
 
         pushed = []
 
@@ -161,7 +161,7 @@ class NotifyUserStatusToAdminsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pushed[0]["level"], "success")
 
     async def test_query_failure_never_raises(self):
-        from console_server.api.v1.endpoints.notifications import notify_user_status_to_admins
+        from console_api.api.v1.endpoints.notifications import notify_user_status_to_admins
 
         class BrokenSession:
             async def execute(self, statement):
@@ -181,10 +181,10 @@ class NotifyUserDeactivatedToSelfTests(unittest.IsolatedAsyncioTestCase):
     async def test_pushes_force_logout_event_to_target(self):
         from uuid import uuid4
 
-        from console_server.api.v1.endpoints.notifications import (
+        from console_api.api.v1.endpoints.notifications import (
             notify_user_deactivated_to_self,
         )
-        from console_server.model.rbac import User
+        from console_api.model.rbac import User
 
         target = User(name="张三", uuid=uuid4())
         pushed = []
@@ -212,8 +212,8 @@ class UserStatusHookTests(unittest.IsolatedAsyncioTestCase):
         self.fixture = token_tests.TokenIdentityTests()
         self.fixture.password_hash = "unused-for-notifications"
         self.fixture.setUp()
-        from console_server.api.v1.endpoints import user as user_endpoint
-        from console_server.model.rbac import Permission, Role, User
+        from console_api.api.v1.endpoints import user as user_endpoint
+        from console_api.model.rbac import Permission, Role, User
         self.user_endpoint = user_endpoint
         self.fixture.app.include_router(user_endpoint.router, prefix="/api/v1")
         with Session(self.fixture.engine) as db:

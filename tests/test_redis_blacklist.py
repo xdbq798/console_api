@@ -13,16 +13,16 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 
 with redirect_stdout(io.StringIO()):
-    from console_server.core import redis as redis_module
-    from console_server.utils.auth import add_token_to_blacklist, is_token_blacklisted
+    from console_api.core import redis as redis_module
+    from console_api.utils.auth import add_token_to_blacklist, is_token_blacklisted
 
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 from uuid import uuid4
 
-from console_server.model.common import Base
-from console_server.model.rbac import User
-from console_server.model.token import TokenBlacklist
+from console_api.model.common import Base
+from console_api.model.rbac import User
+from console_api.model.token import TokenBlacklist
 
 
 def _fake_token(payload_suffix: str = "a") -> str:

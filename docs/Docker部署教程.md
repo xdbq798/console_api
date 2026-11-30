@@ -1,6 +1,6 @@
 # Docker 部署教程
 
-本教程用于 `console_server` 的预发和生产部署，所有命令在后端项目根目录执行。
+本教程用于 `console_api` 的预发和生产部署，所有命令在后端项目根目录执行。
 两个环境使用同一个镜像，由运行时的 `ENV`、数据库连接和密钥区分。
 默认 `docker-compose.yaml` 仅启动本地数据库，部署后端使用 `scripts/start.sh 环境 --docker`，
 由入口自动选择 `docker-compose.deploy.yaml` 和对应环境文件。
@@ -42,7 +42,7 @@ chmod 600 .env.pre .env.prod
 ## 2. 构建同一个镜像
 
 ```bash
-docker build -t console-server:release .
+docker build -t console-api:release .
 ```
 
 Dockerfile 使用项目指定的 Python `3.12.15` 和固定版本 uv，在构建阶段执行
@@ -55,7 +55,7 @@ uv 也在构建阶段从该源安装；如使用其他 uv 下载源，可传入 
 构建平台应与服务器架构匹配；在 Apple Silicon 上为常见 x86 服务器构建时使用：
 
 ```bash
-docker buildx build --platform linux/amd64 -t console-server:release --load .
+docker buildx build --platform linux/amd64 -t console-api:release --load .
 ```
 
 ## 3. 首次部署初始化数据库
@@ -80,7 +80,7 @@ psql "postgresql://用户@数据库主机:5432/console_pre" -v ON_ERROR_STOP=1 -
 使用第 2 节构建的镜像启动预发：
 
 ```bash
-CONSOLE_IMAGE=console-server:release bash scripts/start.sh pre --docker up -d --no-build
+CONSOLE_IMAGE=console-api:release bash scripts/start.sh pre --docker up -d --no-build
 bash scripts/start.sh pre --docker ps
 bash scripts/start.sh pre --docker logs --tail=100 backend
 curl --fail http://127.0.0.1:8000/api/health
@@ -89,7 +89,7 @@ curl --fail http://127.0.0.1:8000/api/health
 生产在生产主机上运行：
 
 ```bash
-CONSOLE_IMAGE=console-server:release bash scripts/start.sh prod --docker up -d --no-build
+CONSOLE_IMAGE=console-api:release bash scripts/start.sh prod --docker up -d --no-build
 ```
 
 初次试用也可以省略 `CONSOLE_IMAGE`，把 `--no-build` 改为 `--build`，由 Compose 构建本地镜像。
@@ -117,7 +117,7 @@ bash scripts/start.sh pre --dry-run --docker
 在同一主机并行运行两套环境，环境参数会区分项目名，再设置不同宿主机端口。例如预发使用 `8001`：
 
 ```bash
-HOST_PORT=8001 CONSOLE_IMAGE=console-server:release \
+HOST_PORT=8001 CONSOLE_IMAGE=console-api:release \
   bash scripts/start.sh pre --docker up -d --no-build
 curl --fail http://127.0.0.1:8001/api/health
 ```
@@ -126,7 +126,7 @@ curl --fail http://127.0.0.1:8001/api/health
 
 | 变量 | 默认值 / 作用 |
 | --- | --- |
-| `CONSOLE_IMAGE` | `console-server:local`，可替换为镜像仓库中的固定版本标签 |
+| `CONSOLE_IMAGE` | `console-api:local`，可替换为镜像仓库中的固定版本标签 |
 | `PORT` | `8000`，应用监听及容器转发目标端口，从所选环境文件或系统变量读取 |
 | `HOST_PORT` | 默认与 `PORT` 相同；只改变宿主机转发端口 |
 | `BIND_ADDRESS` | `127.0.0.1`；需从主机外访问发布端口时显式设置所需地址 |
@@ -148,7 +148,7 @@ PORT=8080 bash scripts/start.sh pre --docker up -d --build
 docker run -d --name console-pre --restart unless-stopped \
   --env-file .env.pre -e ENV=pre \
   -p 127.0.0.1:8000:8000 \
-  console-server:release
+  console-api:release
 ```
 
 如果配置文件中的 `PORT` 是 `8080`，相应使用 `-p 127.0.0.1:8000:8080`。
@@ -162,7 +162,7 @@ docker run -d --name console-pre --restart unless-stopped \
   -e ENV=pre -e ENV_FILE=/etc/console/runtime.env \
   --mount type=bind,src=/etc/console/pre.env,dst=/etc/console/runtime.env,readonly \
   -p 127.0.0.1:8000:8000 \
-  console-server:release
+  console-api:release
 ```
 
 容器使用 UID/GID `10001`，挂载文件需允许该用户读取。Linux 部署主机可将配置文件归组到

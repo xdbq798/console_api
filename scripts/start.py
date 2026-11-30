@@ -46,7 +46,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        from console_server.core.environment import PROJECT_ROOT, load_environment
+        from console_api.core.environment import PROJECT_ROOT, load_environment
     except ImportError:
         parser.error("缺少运行依赖，请先执行 uv sync 或安装项目依赖。")
     try:
@@ -105,7 +105,7 @@ def main() -> None:
         parser.error("缺少 uvicorn，请先执行 uv sync 或安装项目依赖。")
 
     command = [
-        sys.executable, "-m", "uvicorn", "console_server.main:socket_app",
+        sys.executable, "-m", "uvicorn", "console_api.main:socket_app",
         "--app-dir", str(PROJECT_ROOT / "src"),
         "--host", host, "--port", str(port),
         "--forwarded-allow-ips", os.environ["FORWARDED_ALLOW_IPS"],

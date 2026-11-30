@@ -22,19 +22,19 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from console_server.core.config import settings
-from console_server.core.data_scope import DataScope, DataScopeContext
-from console_server.core.data_scope_filter import (
+from console_api.core.config import settings
+from console_api.core.data_scope import DataScope, DataScopeContext
+from console_api.core.data_scope_filter import (
     DATA_SCOPE_CTX_KEY,
     set_data_scope_ctx,
 )
-import console_server.db.database  # noqa: F401  导入即安装数据范围全局过滤事件
-from console_server.model.common import Base
-from console_server.model.department import Department
-from console_server.model.rbac import User
-from console_server.model.upload import UploadChunk, UploadFile, UploadSession
-from console_server.services import upload as upload_service
-from console_server.services.upload import UploadError
+import console_api.db.database  # noqa: F401  导入即安装数据范围全局过滤事件
+from console_api.model.common import Base
+from console_api.model.department import Department
+from console_api.model.rbac import User
+from console_api.model.upload import UploadChunk, UploadFile, UploadSession
+from console_api.services import upload as upload_service
+from console_api.services.upload import UploadError
 
 CHUNK = 64 * 1024
 

@@ -20,12 +20,12 @@ from sqlalchemy.orm import Session
 
 # 数据库模块会输出连接地址，测试导入时避免将环境配置写入测试日志。
 with redirect_stdout(io.StringIO()):
-    from console_server.api.v1.endpoints.permission import router
-    from console_server.api.v1.endpoints.role import router as role_router
-    from console_server.db import database
-    from console_server.model.common import Base
-    from console_server.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions
-    from console_server.utils.auth import get_current_user
+    from console_api.api.v1.endpoints.permission import router
+    from console_api.api.v1.endpoints.role import router as role_router
+    from console_api.db import database
+    from console_api.model.common import Base
+    from console_api.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions
+    from console_api.utils.auth import get_current_user
 
 
 class _DatabaseSession:

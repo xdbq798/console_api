@@ -4,7 +4,7 @@ import os
 from urllib.error import URLError
 from urllib.request import urlopen
 
-from console_server.core.environment import load_environment
+from console_api.core.environment import load_environment
 
 
 load_environment()

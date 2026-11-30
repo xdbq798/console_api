@@ -22,18 +22,18 @@ from sqlalchemy.orm import Session
 with redirect_stdout(io.StringIO()):
     import socketio
     import uvicorn
-    from console_server.db import database
-    from console_server.model.auth_session import AuthSession
-    from console_server.model.common import Base
-    from console_server.model.rbac import User
-    from console_server.utils.auth import get_password_hash, issue_session_tokens
-    from console_server.ws import manager
-    from console_server.ws.auth import (
+    from console_api.db import database
+    from console_api.model.auth_session import AuthSession
+    from console_api.model.common import Base
+    from console_api.model.rbac import User
+    from console_api.utils.auth import get_password_hash, issue_session_tokens
+    from console_api.ws import manager
+    from console_api.ws.auth import (
         authenticate_socket,
         extract_handshake_token,
         user_room,
     )
-    from console_server.ws.server import sio
+    from console_api.ws.server import sio
 
 import test_user_crud as user_tests  # AsyncSessionAdapter
 
@@ -140,7 +140,7 @@ class AuthenticateSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await authenticate_socket(refresh))
 
     async def test_blacklisted_token_rejected(self):
-        from console_server.utils.auth import add_token_to_blacklist
+        from console_api.utils.auth import add_token_to_blacklist
         adapter = user_tests.AsyncSessionAdapter(self.db_session)
         await add_token_to_blacklist(self.token, adapter)
         self.assertIsNone(await authenticate_socket(self.token))
@@ -183,7 +183,7 @@ class WsEndToEndTests(unittest.IsolatedAsyncioTestCase):
         sio.manager.set_server(sio)
         self.addCleanup(self._restore_manager)
 
-        from console_server.main import socket_app
+        from console_api.main import socket_app
         self.server = uvicorn.Server(
             uvicorn.Config(socket_app, host="127.0.0.1", port=0, log_level="critical")
         )

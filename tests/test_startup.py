@@ -20,9 +20,9 @@ class StartupFixture(unittest.TestCase):
         self.root = Path(self.directory.name)
         (self.root / "scripts").mkdir()
         (self.root / "src").mkdir()
-        environment_module = self.root / "src/console_server/core/environment.py"
+        environment_module = self.root / "src/console_api/core/environment.py"
         environment_module.parent.mkdir(parents=True)
-        shutil.copy2(PROJECT_ROOT / "src/console_server/core/environment.py", environment_module)
+        shutil.copy2(PROJECT_ROOT / "src/console_api/core/environment.py", environment_module)
         for filename in ("scripts/start.sh", "scripts/start.py", "docker-compose.deploy.yaml"):
             shutil.copy2(PROJECT_ROOT / filename, self.root / filename)
         # 替代服务器，观察经过全部启动入口后实际收到的参数与环境。

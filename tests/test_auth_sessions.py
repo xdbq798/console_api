@@ -15,10 +15,10 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 with redirect_stdout(io.StringIO()):
-    from console_server.model.common import Base
-    from console_server.model.rbac import User
-    from console_server.model.auth_session import AuthSession
-    from console_server.utils.auth import (start_session, rotate_session, get_current_user, decode_token,
+    from console_api.model.common import Base
+    from console_api.model.rbac import User
+    from console_api.model.auth_session import AuthSession
+    from console_api.utils.auth import (start_session, rotate_session, get_current_user, decode_token,
                                            revoke_presented_sessions, add_token_to_blacklist)
 
 

@@ -15,14 +15,14 @@ from sqlalchemy.orm import Session
 
 # 数据库模块的导入会打印连接配置，测试时抑制该输出。
 with contextlib.redirect_stdout(io.StringIO()):
-    from console_server.api.v1.endpoints import self as self_endpoint
-    from console_server.api.v1.endpoints import user as user_endpoint
-    from console_server.db import database
-    from console_server.model.rbac import Base, Permission, Role, User, user_roles
-    from console_server.model.auth_session import AuthSession
+    from console_api.api.v1.endpoints import self as self_endpoint
+    from console_api.api.v1.endpoints import user as user_endpoint
+    from console_api.db import database
+    from console_api.model.rbac import Base, Permission, Role, User, user_roles
+    from console_api.model.auth_session import AuthSession
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
-    from console_server.utils.auth import (
+    from console_api.utils.auth import (
         issue_session_tokens,
         get_password_hash,
         verify_password,

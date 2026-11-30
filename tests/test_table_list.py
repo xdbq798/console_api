@@ -6,9 +6,9 @@ from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
 import test_auth_tokens as token_tests
-from console_server.api.v1.endpoints import table_list
-from console_server.model.auth_session import AuthSession
-from console_server.model.rbac import User
+from console_api.api.v1.endpoints import table_list
+from console_api.model.auth_session import AuthSession
+from console_api.model.rbac import User
 
 
 class TableListEndpointTests(unittest.IsolatedAsyncioTestCase):

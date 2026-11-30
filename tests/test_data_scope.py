@@ -13,17 +13,17 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import Session
 
-from console_server.api.v1.endpoints.department import router as department_router
-from console_server.api.v1.endpoints.role import router as role_router
-from console_server.core.data_scope import DataScope, DataScopeContext
-from console_server.core.data_scope_filter import DATA_SCOPE_CTX_KEY, DATA_SCOPE_SKIP_KEY
-from console_server.core.data_scope_resolve import resolve_data_scope, scope_condition
-from console_server.db.database import get_db
-from console_server.model.common import Base
-from console_server.model.data_scope import DataScopedMixin
-from console_server.model.department import Department
-from console_server.model.rbac import Permission, Role, User
-from console_server.utils.auth import get_current_user
+from console_api.api.v1.endpoints.department import router as department_router
+from console_api.api.v1.endpoints.role import router as role_router
+from console_api.core.data_scope import DataScope, DataScopeContext
+from console_api.core.data_scope_filter import DATA_SCOPE_CTX_KEY, DATA_SCOPE_SKIP_KEY
+from console_api.core.data_scope_resolve import resolve_data_scope, scope_condition
+from console_api.db.database import get_db
+from console_api.model.common import Base
+from console_api.model.data_scope import DataScopedMixin
+from console_api.model.department import Department
+from console_api.model.rbac import Permission, Role, User
+from console_api.utils.auth import get_current_user
 
 
 class FakeOrder(DataScopedMixin, Base):
@@ -194,7 +194,7 @@ class GlobalFilterTest(unittest.TestCase):
 
     def setUp(self):
         # 导入 db.database 即安装全局过滤事件
-        import console_server.db.database  # noqa: F401
+        import console_api.db.database  # noqa: F401
         self.engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(self.engine)
         self.session = Session(self.engine, expire_on_commit=False)
@@ -434,7 +434,7 @@ class RoleDataScopeApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status_code, 403)
 
     async def test_custom_with_subset_ok_and_audited(self):
-        from console_server.model.rbac import AuthorizationAudit
+        from console_api.model.rbac import AuthorizationAudit
         self._make_role(10)
         status_code, _ = await self.request(
             "PUT", "/role/10/data-scope",

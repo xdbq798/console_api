@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 import test_role_crud as role_tests
 import test_user_crud as user_tests
 import test_permission as permission_tests
-from console_server.api.v1.endpoints.self import read_users_me
-from console_server.core.permissions import can_grant, effective_capabilities, has_permission
-from console_server.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions
-from console_server.utils.auth import require_permission
+from console_api.api.v1.endpoints.self import read_users_me
+from console_api.core.permissions import can_grant, effective_capabilities, has_permission
+from console_api.model.rbac import AuthorizationAudit, Permission, Role, User, role_permissions
+from console_api.utils.auth import require_permission
 
 
 class AuthorizationRulesTests(unittest.IsolatedAsyncioTestCase):

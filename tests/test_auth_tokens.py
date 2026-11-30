@@ -23,17 +23,17 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 with redirect_stdout(io.StringIO()):
     import test_user_crud as user_tests
-    from console_server.api.auth import auth_router
-    from console_server.api.v1.endpoints.self import router as self_router
-    from console_server.core.config import settings
-    from console_server.db.database import get_db
-    from console_server.middleware.auth import AuthMiddleware
-    from console_server.model.common import Base
-    from console_server.model.rbac import User
-    from console_server.model.user_identity import user_identities
-    from console_server.model.auth_session import AuthSession
-    from console_server.utils.auth import create_access_token, create_refresh_token, get_password_hash, issue_session_tokens
-    from console_server.utils import auth as auth_utils
+    from console_api.api.auth import auth_router
+    from console_api.api.v1.endpoints.self import router as self_router
+    from console_api.core.config import settings
+    from console_api.db.database import get_db
+    from console_api.middleware.auth import AuthMiddleware
+    from console_api.model.common import Base
+    from console_api.model.rbac import User
+    from console_api.model.user_identity import user_identities
+    from console_api.model.auth_session import AuthSession
+    from console_api.utils.auth import create_access_token, create_refresh_token, get_password_hash, issue_session_tokens
+    from console_api.utils import auth as auth_utils
 
 
 class TokenIdentityTests(unittest.IsolatedAsyncioTestCase):
@@ -380,7 +380,7 @@ class TokenIdentityTests(unittest.IsolatedAsyncioTestCase):
             code, _, _ = await self.request("POST", path, extra_headers=[(b"sec-fetch-site", b"cross-site")])
             self.assertEqual(code, 403)
         # 缺少 JSON Content-Type 的 HTML 表单不被当作会话操作。
-        from console_server.api.auth import validate_cookie_request
+        from console_api.api.auth import validate_cookie_request
         from starlette.requests import Request
         from fastapi import HTTPException
         with self.assertRaises(HTTPException) as failure:
