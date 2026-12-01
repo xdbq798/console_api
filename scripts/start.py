@@ -76,6 +76,13 @@ def main() -> None:
         host = os.environ["HOST"].strip()
         if not host:
             raise ValueError("HOST 不能为空。")
+        ssl_certfile = os.environ.get("SSL_CERTFILE", "").strip()
+        ssl_keyfile = os.environ.get("SSL_KEYFILE", "").strip()
+        if bool(ssl_certfile) != bool(ssl_keyfile):
+            raise ValueError("SSL_CERTFILE 与 SSL_KEYFILE 必须同时配置或同时留空。")
+        for name, value in (("SSL_CERTFILE", ssl_certfile), ("SSL_KEYFILE", ssl_keyfile)):
+            if value and not (PROJECT_ROOT / value).is_file():
+                raise ValueError(f"{name} 指向的文件不存在：{value}。请先执行 scripts/gen-dev-cert.sh。")
     except ValueError as error:
         parser.error(str(error))
 
@@ -111,12 +118,18 @@ def main() -> None:
         "--forwarded-allow-ips", os.environ["FORWARDED_ALLOW_IPS"],
         "--log-level", log_level,
     ]
+    if ssl_certfile:
+        command.extend([
+            "--ssl-certfile", str(PROJECT_ROOT / ssl_certfile),
+            "--ssl-keyfile", str(PROJECT_ROOT / ssl_keyfile),
+        ])
     if reload:
         command.extend(["--reload", "--reload-dir", str(PROJECT_ROOT / "src")])
     else:
         command.extend(["--workers", str(workers)])
 
-    print(f"环境={environment} 配置文件={env_file or '仅使用系统环境变量'} DEBUG={debug} 热更新={reload} 进程数={workers}", flush=True)
+    tls = f"TLS 证书={ssl_certfile}" if ssl_certfile else "TLS=关闭"
+    print(f"环境={environment} 配置文件={env_file or '仅使用系统环境变量'} DEBUG={debug} 热更新={reload} 进程数={workers} {tls}", flush=True)
     if args.dry_run:
         print(shlex.join(command))
         return

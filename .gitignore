@@ -26,3 +26,4 @@ __pycache__
 .coverage
 .coverage.*
 storage/
+certs/

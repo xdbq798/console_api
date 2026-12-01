@@ -186,7 +186,10 @@ class StartupTests(StartupFixture):
 @unittest.skipUnless(shutil.which("docker"), "未安装 Docker CLI")
 class DockerStartupTests(StartupFixture):
     def compose_config(self, *args, env=None):
-        result = self.launch(*args, "--docker", "config", "--format", "json", env=env)
+        # compose 文件的 redis 服务要求 REDIS_PASSWORD 插值变量（部署时来自 .env.prod / .env.pre）。
+        # 测试未显式提供时用占位值模拟部署 env，显式传入的 env 优先。
+        merged = {"REDIS_PASSWORD": "test-redis-password", **(env or {})}
+        result = self.launch(*args, "--docker", "config", "--format", "json", env=merged)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.split("\n", 1)[1])
 
